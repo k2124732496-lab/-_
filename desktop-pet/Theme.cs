@@ -744,10 +744,11 @@ namespace Xiaosiyou {
                 Width = boxSize,
                 Height = boxSize,
                 ToolTip = tip,
-                Content = Icon(iconName, iconSize, danger ? Muted : Muted),
+                Content = Icon(iconName, iconSize, Muted),
                 Style = StyleOf(danger ? "DangerGhostButtonStyle" : "IconButtonStyle")
             };
-            btn.Click += click;
+            // 预设删除按钮需要等编辑器创建完毕后再绑定事件。
+            if (click != null) btn.Click += click;
             return btn;
         }
 
