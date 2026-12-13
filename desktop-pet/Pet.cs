@@ -21,7 +21,7 @@ namespace Xiaosiyou {
         // 跑跳位移与摸头阈值按同一比例缩，动作幅度和手感才和体型匹配。
         double petScale = 2.0 / 3.0;
         bool quietMode;
-        const string DefaultToolTip = "点我聊天 · 摸头互动 · 拖动换位置 · 右键菜单";
+        const string DefaultToolTip = "点我聊天 · 摸头互动 · 拖动换位置 · 中键玩道具 · 右键菜单";
         const int WM_HOTKEY = 0x0312;
         const int HOTKEY_TOGGLE_CHAT = 9001;
         const int HOTKEY_PREFILL_CLIP = 9002;
@@ -215,7 +215,9 @@ namespace Xiaosiyou {
             }
             actions.Items.Add(new Separator());
             foreach(var entry in PetGesture.All.Where(g=>!g.IsExpression)){
-                var item=Theme.MenuEntry(entry.Name);
+                var item=Theme.MenuEntry(entry.Title);
+                if (entry == PetGesture.Prop)
+                    actions.SubmenuOpened += delegate { item.Header = entry.Title; };
                 item.Click+=delegate{Play(entry.Name);};actions.Items.Add(item);
             }
             var jump = Theme.MenuEntry("跳一下", "jump"); jump.Click += delegate { Play("jumping"); };
@@ -231,7 +233,7 @@ namespace Xiaosiyou {
             var wardrobe=Theme.MenuEntry("换装","shirt");menu.Items.Add(wardrobe);
             foreach(var pair in outfits){
                 string key=pair.Key;var item=Theme.MenuEntry(pair.Value);item.IsCheckable=true;item.IsChecked=outfit==key;wardrobe.Items.Add(item);
-                item.Click+=delegate{if(walk!=null)Play("idle");Wear(key);File.WriteAllText(setting,key);foreach(MenuItem choice in wardrobe.Items)choice.IsChecked=choice==item;Display();};
+                item.Click+=delegate{if(walk!=null || gesture==PetGesture.Prop)Play("idle");Wear(key);File.WriteAllText(setting,key);foreach(MenuItem choice in wardrobe.Items)choice.IsChecked=choice==item;Display();};
             }
             var focusMenu = Theme.MenuEntry("专注计时", "clock");
             menu.Items.Add(focusMenu);
@@ -325,6 +327,12 @@ namespace Xiaosiyou {
 
             menu.Items.Add(new Separator());
             menu.Items.Add(exit); ContextMenu = menu;
+            MouseDown += delegate(object sender, MouseButtonEventArgs e) {
+                if (e.ChangedButton != MouseButton.Middle || dragging || waiting > 0) return;
+                Play(PetGesture.Prop.Name);
+                bubble.Say(PetGesture.Prop.Reply, 2700);
+                e.Handled = true;
+            };
             MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
                 Rest();
                 patWindow.Reset();

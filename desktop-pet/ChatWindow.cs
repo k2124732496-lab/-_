@@ -60,7 +60,6 @@ namespace Xiaosiyou {
 
         readonly List<Image> headAvatars = new List<Image>();
         readonly List<Image> fullAvatars = new List<Image>();
-        readonly Dictionary<string, Image> thumbImages = new Dictionary<string, Image>();
 
         Popup gesturePopup;
         DispatcherTimer statusClearTimer;
@@ -507,7 +506,11 @@ namespace Xiaosiyou {
             }
             foreach (var img in headAvatars) img.Source = Theme.AvatarHead;
             foreach (var img in fullAvatars) img.Source = Theme.AvatarFull;
-            foreach (var pair in thumbImages) pair.Value.Source = Theme.GestureThumb(pair.Key);
+            // 道具名称和点击回应也跟随服装，下次展开时重建。
+            if (gesturePopup != null) {
+                gesturePopup.IsOpen = false;
+                gesturePopup = null;
+            }
             if (portraitGlow != null) {
                 portraitGlow.Fill = Theme.RadialGlow(Theme.Accent.Color, Theme.IsNight ? 0.30 : 0.24);
             }
@@ -519,7 +522,6 @@ namespace Xiaosiyou {
         }
 
         Popup BuildGesturePopup() {
-            thumbImages.Clear();
             var pop = new Popup {
                 PlacementTarget = gestureBtn,
                 Placement = PlacementMode.Top,
@@ -550,7 +552,7 @@ namespace Xiaosiyou {
 
             var exprGrid = new UniformGrid { Columns = 3 };
             foreach (var g in PetGesture.All.Where(x => x.IsExpression)) {
-                exprGrid.Children.Add(GestureTile(g.Name, g.Name, g.Reply));
+                exprGrid.Children.Add(GestureTile(g.Name, g.Title, g.Reply));
             }
             stack.Children.Add(exprGrid);
 
@@ -564,7 +566,7 @@ namespace Xiaosiyou {
 
             var actGrid = new UniformGrid { Columns = 3 };
             foreach (var g in PetGesture.All.Where(x => !x.IsExpression)) {
-                actGrid.Children.Add(GestureTile(g.Name, g.Name, g.Reply));
+                actGrid.Children.Add(GestureTile(g.Name, g.Title, g.Reply));
             }
             actGrid.Children.Add(GestureTile("jumping", "跳一下", "跳一下！"));
             actGrid.Children.Add(GestureTile("run", "跑一段", "我开跑啦！"));
@@ -591,7 +593,6 @@ namespace Xiaosiyou {
             };
             var img = new Image { Source = Theme.GestureThumb(actionKey), Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-            thumbImages[actionKey] = img;
             frame.Child = img;
             itemStack.Children.Add(frame);
             itemStack.Children.Add(new TextBlock {

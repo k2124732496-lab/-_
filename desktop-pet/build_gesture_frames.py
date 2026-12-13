@@ -49,8 +49,8 @@ def save_preview(output_dir, config, sheets, idle_frames, walks):
         add("待机", idle_frames, 450)
         for pose, delay in zip(entry["frames"], entry["delays"]):
             add(name, [cell(sheet, entry["start"]+pose) for sheet in sheets], delay)
-        if name == "鞠躬":
-            images[first].save(output_dir/"鞠躬预览.gif", save_all=True, append_images=images[first+1:],
+        if name in ("鞠躬","专属道具"):
+            images[first].save(output_dir/f"{name}预览.gif", save_all=True, append_images=images[first+1:],
                                duration=durations[first:], loop=0, disposal=2)
     images[0].save(output_dir/"动作预览.gif", save_all=True, append_images=images[1:],
                    duration=durations, loop=0, disposal=2)

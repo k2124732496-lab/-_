@@ -385,12 +385,13 @@ def draw_pose(layer, outfit, action, t, amount, shift, poses):
 
 def standing_frames(idle, blink, outfit, action, count):
     from companion_frames import companion_pose, interact
+    from prop_frames import prop_pose
     if action in ("注视","拖动"):
         return interact(idle,outfit,action,count)
     style = STYLES[outfit]
     pair = POSES[outfit].get(action, (None,None))
     poses = {side:pose for side,pose in zip((-1,1),pair) if pose is not None}
-    sides = (-1,1) if action in ("吃糕点","思考") else tuple(poses)
+    sides = (-1,1) if action in ("吃糕点","思考","专属道具") else tuple(poses)
     # 眨眼图还有呼吸位移，只取眼周，避免笑起来时衣角和鞋跟跟着跳动。
     resting = bare_torso(idle,style,sides) if sides else idle
     eyes = (int(style.center)-25,int(style.eye)-10,int(style.center)+26,int(style.eye)+9)
@@ -402,6 +403,9 @@ def standing_frames(idle, blink, outfit, action, count):
     frames = [idle]
     for i in range(1,count-1):
         t = i/(count-1)
+        if action == "专属道具":
+            frames.append(prop_pose(images,style,outfit,t))
+            continue
         if action in ("坐下","睡觉","思考"):
             amount = envelope(t,.21,.79)
             closed = (.17<t<.82) if action=="睡觉" else (.54<t<.60)

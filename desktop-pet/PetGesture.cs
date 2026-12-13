@@ -9,7 +9,10 @@ using System.Web.Script.Serialization;
 
 namespace Xiaosiyou {
     class PetGesture {
-        public readonly string Name, Reply;
+        public readonly string Name;
+        readonly string reply;
+        public string Title { get { return this == Prop ? CurrentProp.Title : Name; } }
+        public string Reply { get { return this == Prop ? CurrentProp.Reply : reply; } }
         public readonly bool IsExpression;
         public readonly int PreviewFrame;
         public readonly int DayWeight, NightWeight;
@@ -24,7 +27,7 @@ namespace Xiaosiyou {
         PetGesture(string name, string aliases, string reply, bool isExpression, int dayWeight, int nightWeight) {
             Name = name;
             this.aliases = aliases;
-            Reply = reply;
+            this.reply = reply;
             IsExpression = isExpression;
             DayWeight = dayWeight;
             NightWeight = nightWeight;
@@ -45,6 +48,24 @@ namespace Xiaosiyou {
             public int[] delays { get; set; }
         }
 
+        // 共用一个图集位置，换装后只切换标题、口令、回应和对应的图集。
+        class PropInfo {
+            public string Title, Aliases, Reply;
+            public PropInfo(string title, string aliases, string reply) {
+                Title = title;
+                Aliases = aliases;
+                Reply = reply;
+            }
+        }
+        static readonly Dictionary<string, PropInfo> Props = new Dictionary<string, PropInfo> {
+            {"original", new PropInfo("抛橘子","抛橘子|接橘子|抛接橘子","接住啦！再抛一次！")},
+            {"white", new PropInfo("闻花香","闻花香|闻花|捧花|闻闻花","好香呀，送你一朵。")},
+            {"navy", new PropInfo("翻书","翻书|看书|读书|翻一页","翻到下一页，我们一起读。")},
+            {"star", new PropInfo("挥星杖","挥星杖|挥魔法棒|变魔法|画星星","送你一小片星光。")}
+        };
+        static PropInfo CurrentProp { get { return Props[Theme.CurrentOutfit ?? "original"]; } }
+        public static readonly PetGesture Prop = new PetGesture("专属道具","专属道具|玩道具|展示道具|拿出道具","",false,12,9);
+
         public static readonly PetGesture Walk = new PetGesture(
             "慢走", "慢走|走|散步|走一走|走两步|走几步|遛弯", "我慢慢走几步。",
             false, 32, 18);
@@ -56,7 +77,7 @@ namespace Xiaosiyou {
         public static readonly PetGesture Gaze = new PetGesture("注视","","",false,0,0);
 
         public static readonly PetGesture[] All = {
-            Walk,
+            Walk, Prop,
             new PetGesture("坐下","坐下|坐一会|坐着","坐下来陪你。",false,24,12),
             new PetGesture("睡觉","睡觉|睡一会|打盹","我眯一会儿。",false,3,26),
             new PetGesture("鞠躬", "鞠躬|鞠个躬|行礼|行个礼|弯腰敬礼", "向你行个礼。", false, 0, 0),
@@ -90,7 +111,7 @@ namespace Xiaosiyou {
             string trimmed = text.Trim();
             if (trimmed.Length > 18 || QuestionGuard.IsMatch(trimmed)) return null;
             return All.FirstOrDefault(g => Regex.IsMatch(trimmed,
-                @"^(?:小丝侑[，,、 ]*)?(?:请你|请|你能不能|你能|你可以|给我|帮我|来个|来|做一个|做个)?\s*(?:" + g.aliases +
+                @"^(?:小丝侑[，,、 ]*)?(?:请你|请|你能不能|你能|你可以|给我|帮我|来个|来|做一个|做个)?\s*(?:" + g.aliases + (g == Prop ? "|" + CurrentProp.Aliases : "") +
                 @")(?:一下|两步|几步|一会儿|一点|一个)?(?:的表情|动作|样子)?(?:给我看(?:看)?|看看)?[吧呀啊好嘛啦！!。~～\s]*$"));
         }
 
