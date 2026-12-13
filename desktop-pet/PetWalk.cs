@@ -1,0 +1,66 @@
+// 按绘制时的脚步轨迹播放慢走，并依据屏幕剩余空间选择完整步态。
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Web.Script.Serialization;
+
+namespace Xiaosiyou {
+    sealed class PetWalk {
+        public class Track {
+            public double[] lead { get; set; }
+            public double[] cycle { get; set; }
+            public double[] tail { get; set; }
+        }
+
+        static readonly Dictionary<string, Track> Tracks = LoadTracks();
+        readonly List<double> positions = new List<double> { 0 };
+        readonly List<int> frames = new List<int>();
+        readonly List<int> times = new List<int> { 0 };
+        public readonly int Direction;
+        public int Duration { get { return times[times.Count - 1]; } }
+
+        static Dictionary<string, Track> LoadTracks() {
+            using (var reader = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("walk-motion.json"))) {
+                return new JavaScriptSerializer().Deserialize<Dictionary<string, Track>>(reader.ReadToEnd());
+            }
+        }
+
+        PetWalk(Track track, int direction, int cycles, double scale, int[] delays) {
+            Direction = direction;
+            Append(track.lead, 0, scale, delays);
+            for (int i = 0; i < cycles; i++) Append(track.cycle, track.lead.Length - 1, scale, delays);
+            Append(track.tail, track.lead.Length + track.cycle.Length - 2, scale, delays);
+        }
+
+        void Append(double[] offsets, int firstFrame, double scale, int[] delays) {
+            double origin = positions[positions.Count - 1];
+            for (int index = 0; index < offsets.Length - 1; index++) {
+                int frame = firstFrame + index;
+                frames.Add(frame);
+                times.Add(times[times.Count - 1] + delays[frame]);
+                positions.Add(origin + offsets[index + 1] * scale);
+            }
+        }
+
+        public static PetWalk Create(string outfit, double leftRoom, double rightRoom, double scale, int[] delays, Random random) {
+            Track track = Tracks[outfit];
+            double transitions = track.lead[track.lead.Length - 1] + track.tail[track.tail.Length - 1];
+            double step = track.cycle[track.cycle.Length - 1];
+            double twoCycles = (transitions + 2 * step) * scale;
+            double oneCycle = (transitions + step) * scale;
+            if (Math.Max(leftRoom, rightRoom) < oneCycle) return null;
+            bool right = Math.Min(leftRoom, rightRoom) >= twoCycles ? random.Next(2) == 0 : rightRoom >= leftRoom;
+            int cycles = (right ? rightRoom : leftRoom) >= twoCycles ? 2 : 1;
+            return new PetWalk(track, right ? 1 : -1, cycles, scale, delays);
+        }
+
+        public double Sample(double elapsed, out int frame) {
+            int index = 0;
+            while (index + 1 < frames.Count && elapsed >= times[index + 1]) index++;
+            frame = frames[index];
+            double blend = Math.Min(1, (elapsed - times[index]) / (times[index + 1] - times[index]));
+            return Direction * (positions[index] + (positions[index + 1] - positions[index]) * blend);
+        }
+    }
+}

@@ -1,0 +1,18 @@
+{
+  "description": "小丝侑连续动作配置；保持 v2 图集固定行数与帧数。预览时长不改变宿主应用的播放逻辑。",
+  "registration": {"head_width": 80, "ground_baseline": 200, "safe_margin": 6},
+  "animations": {
+    "idle": {"label": "呼吸与眨眼", "source": "idle.png", "frames": 6, "durations_ms": [880, 420, 90, 80, 140, 700]},
+    "running-right": {"label": "向右跑步", "source": "running-right.png", "frames": 8, "durations_ms": [80, 80, 80, 80, 80, 80, 80, 80]},
+    "running-left": {"label": "向左跑步", "mirror_from": "running-right", "frames": 8, "durations_ms": [80, 80, 80, 80, 80, 80, 80, 80]},
+    "waving": {"label": "招手问好", "source": "waving.png", "frames": 4, "order": [1, 0, 2, 3], "durations_ms": [180, 120, 180, 120]},
+    "jumping": {"label": "蓄力与跳跃", "source": "jumping.png", "frames": 5, "durations_ms": [180, 100, 160, 110, 270]},
+    "failed": {"label": "失落与轻叹", "source": "failed.png", "layout_rows": 2, "frames": 8, "durations_ms": [550, 240, 180, 200, 220, 200, 220, 550]},
+    "waiting": {"label": "期待与询问", "source": "waiting.png", "frames": 6, "durations_ms": [650, 320, 420, 100, 220, 650]},
+    "running": {"label": "专注思考", "source": "running.png", "frames": 6, "durations_ms": [550, 250, 420, 100, 220, 550]},
+    "review": {"label": "检查与点头", "source": "review.png", "frames": 6, "durations_ms": [550, 300, 300, 100, 240, 550]},
+    "look-row-9": {"label": "视线：上到右下", "source": "look-row-9.png", "frames": 8, "durations_ms": [140,140,140,140,140,140,140,140]},
+    "look-row-10": {"label": "视线：下到左上", "source": "look-left-arc.png", "head_width": 83, "frames": 8, "durations_ms": [140,140,140,140,140,140,140,140]}
+  }
+}
+

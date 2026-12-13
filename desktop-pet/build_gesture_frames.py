@@ -1,0 +1,100 @@
+"""将四套衣服的逐姿绘制稿注册到桌宠坐标系并组装运行时图集。"""
+
+import argparse
+import json
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+from gesture_identity import cell
+from companion_frames import jump_frames
+from standing_frames import standing_frames
+from walk_frames import build_walk, walk_order
+
+
+ROOT = Path(__file__).resolve().parent
+CELL_WIDTH, CELL_HEIGHT = 192, 208
+OUTFITS = {"original": "原装", "white": "白花礼裙", "navy": "学院装", "star": "星夜斗篷"}
+
+
+def save_preview(output_dir, config, sheets, idle_frames, walks):
+    font = ImageFont.truetype("msyh.ttc", 15)
+    images, durations = [], []
+
+    def add(label, frames, duration, offsets=(0, 0, 0, 0)):
+        board = Image.new("RGB", (720, 205), "#faf7f2")
+        draw = ImageDraw.Draw(board)
+        draw.text((14, 4), label, font=font, fill="#523e49")
+        for column, (outfit, frame, offset) in enumerate(zip(OUTFITS, frames, offsets)):
+            sprite = frame.resize((128, 139), Image.Resampling.LANCZOS)
+            board.paste(sprite, (180*column+22+round(offset*128/192), 28), sprite)
+            draw.text((180*column+90, 178), OUTFITS[outfit], anchor="mt", font=font, fill="#523e49")
+        images.append(board)
+        durations.append(duration)
+
+    for name in sorted(config, key=lambda name: name != "挥手告别"):
+        entry = config[name]
+        first = len(images)
+        if name == "慢走":
+            paths = []
+            for root in walks.values():
+                lead, cycle, tail = (root[key] for key in ("lead", "cycle", "tail"))
+                paths.append(lead[:-1] + [lead[-1]+position for position in cycle[:-1]] +
+                             [lead[-1]+cycle[-1]+position for position in tail])
+            add("待机", idle_frames, 450)
+            for pose, offsets in zip(walk_order(1)+[None], zip(*paths)):
+                frames = idle_frames if pose is None else [cell(sheet, entry["start"]+pose) for sheet in sheets]
+                add(name, frames, 600 if pose is None else entry["delays"][pose], offsets)
+            continue
+        add("待机", idle_frames, 450)
+        for pose, delay in zip(entry["frames"], entry["delays"]):
+            add(name, [cell(sheet, entry["start"]+pose) for sheet in sheets], delay)
+        if name == "鞠躬":
+            images[first].save(output_dir/"鞠躬预览.gif", save_all=True, append_images=images[first+1:],
+                               duration=durations[first:], loop=0, disposal=2)
+    images[0].save(output_dir/"动作预览.gif", save_all=True, append_images=images[1:],
+                   duration=durations, loop=0, disposal=2)
+
+
+def main(output_dir):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    config = json.loads((ROOT / "gesture-motion.json").read_text(encoding="utf-8"))
+    sheets, idle_frames, walks = [], [], {}
+    for outfit in OUTFITS:
+        base_path = ROOT.parent/"decoded/final/spritesheet-extended.png" if outfit == "original" else ROOT/f"{outfit}.png"
+        with Image.open(base_path) as sheet:
+            base = sheet.convert("RGBA")
+            idle = cell(base, 0)
+            blink = cell(base, 3 if outfit == "original" else 1)
+        with Image.open(ROOT/f"{outfit}-actions.png") as sheet:
+            expressions = sheet.convert("RGBA")
+        turning = cell(base, 8 if outfit == "original" else 2)
+        walk, walks[outfit] = build_walk(cell(expressions, 1), idle, turning, outfit)
+        total = sum(len(entry["frames"]) for entry in config.values())
+        atlas = Image.new("RGBA", (8*CELL_WIDTH, ((total+7)//8)*CELL_HEIGHT))
+        slot = 0
+        for name, entry in config.items():
+            count = len(entry["frames"])
+            if name == "慢走":
+                frames = walk
+            elif name in ("起跳","落地"):
+                frames = jump_frames(base, idle, outfit, name)
+            else:
+                frames = standing_frames(idle, blink, outfit, name, count)
+            if entry["start"] != slot or entry["frames"] != list(range(len(frames))) or len(entry["delays"]) != count:
+                raise ValueError(f"{name} 的起始位置、动作帧与播放顺序不符")
+            for frame in frames:
+                atlas.paste(frame, (slot%8*CELL_WIDTH, slot//8*CELL_HEIGHT))
+                slot += 1
+        atlas.save(output_dir / f"{outfit}-motion.png")
+        sheets.append(atlas)
+        idle_frames.append(idle)
+        print(outfit, total)
+    (output_dir/"walk-motion.json").write_text(json.dumps(walks, indent=2)+"\n", encoding="utf-8")
+    save_preview(output_dir, config, sheets, idle_frames, walks)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=ROOT, help="动作图集输出目录")
+    main(parser.parse_args().output_dir)
