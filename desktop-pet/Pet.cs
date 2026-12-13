@@ -301,6 +301,27 @@ namespace Xiaosiyou {
                 if (quietMode && automaticMotion) Play("idle");
             };
             menu.Items.Add(quietItem);
+            var careItem = Theme.MenuEntry("主动问候与休息提醒");
+            careItem.IsCheckable = true;
+            careItem.IsChecked = !local.Ui.DisableCare;
+            careItem.Click += delegate {
+                local.Ui.DisableCare = !careItem.IsChecked;
+                local.SaveUi();
+            };
+            menu.Items.Add(careItem);
+            var care = new CompanionCare();
+            var careTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+            careTimer.Tick += delegate {
+                bool available = IsVisible && action == "idle" && !chat.IsBusy && !chat.InUse &&
+                    !dragging && !IsMouseCaptured && !menu.IsOpen && !bubble.IsVisible;
+                string tip = care.Tick(!quietMode && !local.Ui.DisableCare && focusSecondsLeft == 0, available);
+                if (tip != null) {
+                    bubble.Say(tip, 5500);
+                    Play(CompanionCare.Night(DateTime.Now) ? "打哈欠" : "微笑", true);
+                }
+            };
+            careTimer.Start();
+            Closed += delegate { careTimer.Stop(); };
 
             menu.Items.Add(new Separator());
             menu.Items.Add(exit); ContextMenu = menu;
@@ -384,11 +405,8 @@ namespace Xiaosiyou {
                         !IsMouseCaptured && !dragging && !menu.IsOpen && !chat.InUse && !chat.IsBusy && IsVisible) {
                         string idleAct = ChooseIdleAction();
                         Play(idleAct, true);
-                        if (idleAct == "打哈欠" && random.Next(2) == 0) {
-                            bubble.Say(Theme.IsNight ? "夜深了，早点休息哦…" : "哈啊……有点犯困了。", 3200);
-                        } else if (idleAct == "吃糕点" && random.Next(2) == 0) {
+                        if (!local.Ui.DisableCare && !bubble.IsVisible && idleAct == "吃糕点" && random.Next(4) == 0)
                             bubble.Say("偷偷吃一口小点心～", 3000);
-                        }
                         return;
                     }
                     if (action == "running" && waiting == 0 && afterThinking != null) {
@@ -425,7 +443,15 @@ namespace Xiaosiyou {
         }
         void StartGreeting(object sender, EventArgs args) {
             ContentRendered -= StartGreeting;
-            if (action == "idle") Play("挥手告别");
+            if (quietMode || action != "idle") return;
+            Play("挥手告别");
+            var now = DateTime.Now;
+            string today = now.ToString("yyyy-MM-dd");
+            if (!local.Ui.DisableCare && local.Ui.GreetingDate != today) {
+                bubble.Say(CompanionCare.Greeting(now), 4200);
+                local.Ui.GreetingDate = today;
+                local.SaveUi();
+            }
         }
         void RestorePetPosition() {
             double defLeft = SystemParameters.WorkArea.Right - Width - 32;
@@ -962,17 +988,18 @@ namespace Xiaosiyou {
             idleTime.Restart();
         }
         string ChooseIdleAction() {
+            bool night = CompanionCare.Night(DateTime.Now);
             var choices = new List<string>();
             var weights = new List<int>();
             foreach (var g in PetGesture.All) {
-                int w = Theme.IsNight ? g.NightWeight : g.DayWeight;
+                int w = night ? g.NightWeight : g.DayWeight;
                 if (w > 0) {
                     choices.Add(g.Name);
                     weights.Add(w);
                 }
             }
             choices.Add("jumping");
-            weights.Add(Theme.IsNight ? 4 : 14);
+            weights.Add(night ? 4 : 14);
 
             int total = 0;
             for (int i = 0; i < choices.Count; i++) {

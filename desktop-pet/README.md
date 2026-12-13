@@ -43,10 +43,16 @@
 
 右键动作菜单或在聊天中输入「坐下」「睡觉」可体验休息动作。待机时会看向靠近的鼠标。四套服装的思考、拖动、休息和跳跃由 `companion_frames.py` 生成。
 
+## 时间与关怀
+
+右键「主动问候与休息提醒」可关闭每天首次启动时的问候与定时关怀。按分钟采样最近一次系统输入的间隔，累计约 60 分钟活跃时间提醒一次，离开约 5 分钟后重新计时。安静模式、专注计时和聊天期间不会弹出休息提醒。22 点到次日 6 点更容易打盹，不受界面配色影响。
+
+每次聊天附带本机日期与时间。在「设置与记录」可关闭「长对话自动摘要」。开启后，最近 24 条消息仍按原文发送，更早的内容在本地提取最多 10 条短句，随本次请求一起发送。摘录从当前对话重新计算，不单独保存，不会额外发起模型请求。
+
 ## 重新构建
 
-修改动作或服装立绘后，先在项目根目录运行 `python desktop-pet/build_gesture_frames.py`。原地动作由 `standing_frames.py` 读取每套衣服的待机和眨眼帧，按 `gesture-motion.json` 的顺序和时长组装图集。生成的 `desktop-pet/动作预览.gif` 从挥手开始，每组动作前都显示待机形象。
+从 Git 首次检出或修改动作、服装立绘后，先在项目根目录运行 `python desktop-pet/build_gesture_frames.py`。原地动作由 `standing_frames.py` 读取每套衣服的待机和眨眼帧，按 `gesture-motion.json` 的顺序和时长组装图集。生成的 `desktop-pet/动作预览.gif` 从挥手开始，每组动作前都显示待机形象。
 
 慢走的落脚位置、摆臂和布料摆动集中在 `walk_frames.py`。组装动作图时一起导出 `walk-motion.json`，桌宠和预览都用它同步移动距离。
 
-在项目根目录运行 `.\desktop-pet\build.ps1`。构建使用本机的 .NET Framework 编译器和 Windows SDK，内嵌 `decoded/final/spritesheet-extended.png` 与 `motion_profile.json`。运行端使用 64 位 Windows 10（1903 或更新）或 Windows 11，OCR 需要系统安装相应的文字识别语言。
+在项目根目录运行 `.\desktop-pet\build.ps1`。构建使用本机的 .NET Framework 编译器和 Windows SDK，内嵌 `decoded/final/spritesheet-extended.png` 与 `motion_profile.json`。内置人设来自 `Memory.default.md`，本机已有的 `Memory.md` 优先生效。运行端使用 64 位 Windows 10（1903 或更新）或 Windows 11，OCR 需要系统安装相应的文字识别语言。

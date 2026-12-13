@@ -423,6 +423,13 @@ namespace Xiaosiyou {
                 store.SaveUi();
             };
             menu.Items.Add(enterToggle);
+            var summaryToggle = Theme.MenuEntry("长对话自动摘要（本地摘录）");
+            summaryToggle.IsCheckable = true;
+            summaryToggle.Click += delegate {
+                store.Ui.DisableSummary = !summaryToggle.IsChecked;
+                store.SaveUi();
+            };
+            menu.Items.Add(summaryToggle);
             AddMenuItem(owner, menu, "切换日间 / 夜间风格", "sun", delegate {
                 store.Ui.ThemeMode = Theme.CycleMode();
                 store.SaveUi();
@@ -433,6 +440,7 @@ namespace Xiaosiyou {
             });
 
             menu.Opened += delegate {
+                summaryToggle.IsChecked = !store.Ui.DisableSummary;
                 enterToggle.IsChecked = store.Ui.EnterToSend;
             };
 
