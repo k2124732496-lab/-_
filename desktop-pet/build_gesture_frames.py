@@ -61,7 +61,7 @@ def main(output_dir):
     config = json.loads((ROOT / "gesture-motion.json").read_text(encoding="utf-8"))
     sheets, idle_frames, walks = [], [], {}
     for outfit in OUTFITS:
-        base_path = ROOT.parent/"decoded/final/spritesheet-extended.png" if outfit == "original" else ROOT/f"{outfit}.png"
+        base_path = ROOT/f"{outfit}.png"
         with Image.open(base_path) as sheet:
             base = sheet.convert("RGBA")
             idle = cell(base, 0)

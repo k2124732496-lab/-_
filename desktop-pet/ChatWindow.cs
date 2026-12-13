@@ -1363,8 +1363,6 @@ namespace Xiaosiyou {
                 sendIconHost.Content = Theme.Icon("stop", 12, Theme.Danger);
                 sendLabel.Text = "停止";
                 sendLabel.Foreground = Theme.Danger;
-                sendBtn.Background = Theme.DangerSoft;
-                sendBtn.BorderBrush = Theme.Danger;
                 sendBtn.Style = Theme.StyleOf("SecondaryButtonStyle");
                 sendBtn.Background = Theme.DangerSoft;
                 sendBtn.BorderBrush = Theme.Danger;
@@ -1734,6 +1732,7 @@ namespace Xiaosiyou {
             double capturedSeconds = 0;
             try {
                 string reply = null;
+                StreamResult res = null;
                 string memory = (picture || pendingImg != null || pendingFile != null) ? null : LocalChat.MemoryCommand(question);
 
                 if (gesture != null) {
@@ -1763,27 +1762,11 @@ namespace Xiaosiyou {
                         reply = null;
                     } else {
                         SetThinkingStage("已发送图片，等待小丝侑回复…");
-                        var res = await chat.AskStream(endpoint, question, null, pendingImg, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
-                        if (res != null) {
-                            partialStopped = res.Stopped;
-                            capturedReasoning = res.Reasoning;
-                            capturedSeconds = thinkWatch != null ? thinkWatch.Elapsed.TotalSeconds : 0;
-                            string cleanReply;
-                            aiEmotion = PetGesture.ExtractTag(res.Content, out cleanReply);
-                            reply = String.IsNullOrEmpty(cleanReply) && aiEmotion != null ? aiEmotion.Reply : cleanReply;
-                        }
+                        res = await chat.AskStream(endpoint, question, null, pendingImg, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
                     }
                 } else if (picture) {
                     if (target == null) throw new InvalidOperationException("请先选择要一起看的窗口。");
-                    var res = await AskWithPicture(question);
-                    if (res != null) {
-                        partialStopped = res.Stopped;
-                        capturedReasoning = res.Reasoning;
-                        capturedSeconds = thinkWatch != null ? thinkWatch.Elapsed.TotalSeconds : 0;
-                        string cleanReply;
-                        aiEmotion = PetGesture.ExtractTag(res.Content, out cleanReply);
-                        reply = String.IsNullOrEmpty(cleanReply) && aiEmotion != null ? aiEmotion.Reply : cleanReply;
-                    }
+                    res = await AskWithPicture(question);
                 } else {
                     if (String.IsNullOrEmpty(chat.Settings.Text.ProtectedKey)) {
                         throw new InvalidOperationException("请先在右上角「设置与记录 → API 设置」里填写文字 API 密钥。");
@@ -1801,22 +1784,22 @@ namespace Xiaosiyou {
                     }
                     SetThinkingStage("正在等小丝侑回复…");
                     pending.Token.ThrowIfCancellationRequested();
-                    var res = await chat.AskStream(chat.Settings.Text, question, excerpt, null, target != null, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
+                    res = await chat.AskStream(chat.Settings.Text, question, excerpt, null, target != null, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
                     if (target != null && res != null && res.Content == "[需要截图]" && !res.Stopped) {
                         StopStreamCard();
                         StartThinking("正在准备所选窗口的截图…");
                         res = await AskWithPicture(question);
                     }
-                    if (res != null) {
-                        partialStopped = res.Stopped;
-                        capturedReasoning = res.Reasoning;
-                        capturedSeconds = thinkWatch != null ? thinkWatch.Elapsed.TotalSeconds : 0;
-                        string cleanReply;
-                        aiEmotion = PetGesture.ExtractTag(res.Content, out cleanReply);
-                        reply = String.IsNullOrEmpty(cleanReply) && aiEmotion != null ? aiEmotion.Reply : cleanReply;
-                    }
                 }
 
+                if (res != null) {
+                    partialStopped = res.Stopped;
+                    capturedReasoning = res.Reasoning;
+                    capturedSeconds = thinkWatch != null ? thinkWatch.Elapsed.TotalSeconds : 0;
+                    string cleanReply;
+                    aiEmotion = PetGesture.ExtractTag(res.Content, out cleanReply);
+                    reply = String.IsNullOrEmpty(cleanReply) && aiEmotion != null ? aiEmotion.Reply : cleanReply;
+                }
                 if (reply == null) {
                     animate("idle");
                     return;

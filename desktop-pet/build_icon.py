@@ -246,7 +246,7 @@ def build_badge(char_img):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.normpath(os.path.join(here, "..", "references", "canonical-base.png"))
+    src = os.path.join(here, "icon-source.png")
     ico_path = os.path.join(here, "Xiaosiyou.ico")
 
     char_img = cutout_character(src)
@@ -262,10 +262,7 @@ def main():
         append_images=frames[1:],
     )
 
-    # Save inspection contact sheet into conversation scratch directory if present.
-    scratch_dir = r"C:\Users\a1852\.gemini\antigravity\brain\0bf3a76c-81c8-4c2c-84f7-9307a84d0ca1\scratch"
-    os.makedirs(scratch_dir, exist_ok=True)
-    preview_path = os.path.join(scratch_dir, "icon_preview.png")
+    preview_path = os.path.join(here, "icon_preview.png")
 
     strip = Image.new("RGBA", (540, 300), (242, 240, 235, 255))
     # Dark right panel so contrast is tested on both light & dark desktop wallpapers.

@@ -1,6 +1,12 @@
 # 小丝侑桌宠
 
-双击本目录的 `Xiaosiyou.exe`。单击小丝侑打开聊天，拖动可以换位置，右键可以退出。关闭聊天窗后，桌宠会留在桌面。
+## 安装与卸载
+
+将 `dist\Xiaosiyou-Setup.exe` 单独发给使用者即可。支持 64 位 Windows 10 1903 及以上版本，安装不需要联网、管理员权限、Python 或其他宠物程序。双击安装包，选择当前用户可写的专用目录，按提示安装。可从桌面或开始菜单启动。
+
+安装版首次启动在安装目录中创建 `Data` 文件夹，存放对话、个人设定、加密密钥和界面偏好。升级前先从托盘退出，再安装到原目录。可通过 Windows「已安装的应用」或安装目录里的 `Uninstall.exe` 卸载。卸载保留 `Data`，若要彻底清除个人记录，请确认备份后自行删除该文件夹。
+
+直接运行源码目录中的 `Xiaosiyou.exe` 是便携版，数据仍保存在程序旁。单击小丝侑打开聊天，拖动可以换位置，右键可以退出。关闭聊天窗后，桌宠会留在桌面。
 
 在「设置与记录 → API 设置」填写 DeepSeek 密钥即可使用文字对话。也可以填写提供 Chat Completions 接口的其他服务地址和模型名。按 Ctrl+Enter 发送消息。
 
@@ -64,8 +70,10 @@
 
 ## 重新构建
 
-从 Git 首次检出或修改动作、服装立绘后，先在项目根目录运行 `python desktop-pet/build_gesture_frames.py`。原地动作由 `standing_frames.py` 读取每套衣服的待机和眨眼帧，按 `gesture-motion.json` 的顺序和时长组装图集。生成的 `desktop-pet/动作预览.gif` 从挥手开始，每组动作前都显示待机形象。
+本目录可以单独检出和构建。以下命令均在本目录执行。首次构建或修改立绘后，使用 Python 3.13 运行 `python -m pip install -r requirements.txt` 和 `python -B build_gesture_frames.py`。原地动作由 `standing_frames.py` 读取每套衣服的待机和眨眼帧，按 `gesture-motion.json` 的顺序和时长组装图集。生成的 `动作预览.gif` 从挥手开始，每组动作前都显示待机形象。
 
 慢走的落脚位置、摆臂和布料摆动集中在 `walk_frames.py`。组装动作图时一起导出 `walk-motion.json`，桌宠和预览都用它同步移动距离。
 
-在项目根目录运行 `.\desktop-pet\build.ps1`。构建使用本机的 .NET Framework 编译器和 Windows SDK，内嵌 `decoded/final/spritesheet-extended.png` 与 `motion_profile.json`。内置人设来自 `Memory.default.md`，本机已有的 `Memory.md` 优先生效。运行端使用 64 位 Windows 10（1903 或更新）或 Windows 11，OCR 需要系统安装相应的文字识别语言。
+运行 `.\build.ps1` 生成便携版。构建使用本机的 .NET Framework 编译器和 Windows SDK，服装素材、图标源图和动作配置均来自本目录。内置人设来自 `Memory.default.md`，本机已有的 `Memory.md` 优先生效。运行端使用 64 位 Windows 10（1903 或更新）或 Windows 11，OCR 需要系统安装相应的文字识别语言。
+
+安装包构建使用 NSIS 3。运行 `.\package.ps1`，若编译器未加入 PATH，可传入 `-MakeNsis 'D:\Tools\NSIS\makensis.exe'`。脚本将安装版编译到 `dist`，打包时仅加入此程序。对外分发只需 `Xiaosiyou-Setup.exe`。

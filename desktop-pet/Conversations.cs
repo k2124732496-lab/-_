@@ -35,7 +35,8 @@ namespace Xiaosiyou {
         readonly FileSystemWatcher watcher;
         readonly DispatcherTimer debounce = new DispatcherTimer();
         const string Prefix = "<!-- xiaosiyou ";
-        public Conversations(string root, LocalChat local) {
+        public Conversations(LocalChat local) {
+            string root = local.DataDirectory;
             store = local; Folder = Path.Combine(root,"对话"); Directory.CreateDirectory(Folder);
             Refresh();
             string legacy = Path.Combine(root,"history.json");

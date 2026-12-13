@@ -7,7 +7,6 @@ using System.Windows.Interop;
 using System.IO;
 using System.Reflection;
 using System.Threading;
-using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -62,8 +61,6 @@ namespace Xiaosiyou {
         MenuItem focusInspectMenu;
         MenuItem focusStopMenu;
         System.Windows.Forms.MenuItem trayFocusStop;
-        readonly Dictionary<string, int> rows = new Dictionary<string, int> {
-            {"idle", 0}, {"running-right", 1}, {"running-left", 2}, {"jumping", 4}, {"failed", 5}, {"running", 7}, {"review", 8} };
         readonly Stopwatch travel = new Stopwatch();
         readonly Stopwatch idleTime = new Stopwatch();
         readonly Random random = new Random();
@@ -71,7 +68,6 @@ namespace Xiaosiyou {
         bool automaticMotion;
         double originX, originY, distance;
         int cycle, duration;
-        readonly BitmapImage atlas = new BitmapImage();
         readonly Dictionary<string, int[]> timings = new Dictionary<string, int[]>();
         readonly LocalChat local;
         readonly ChatDesk chat;
@@ -110,7 +106,11 @@ namespace Xiaosiyou {
             }
         }
         public Pet() {
-            local = new LocalChat(AppDomain.CurrentDomain.BaseDirectory);
+            string dataDirectory = AppDomain.CurrentDomain.BaseDirectory;
+#if INSTALLED
+            dataDirectory = Directory.CreateDirectory(Path.Combine(dataDirectory, "Data")).FullName;
+#endif
+            local = new LocalChat(dataDirectory);
             petScale = NormalizeScale(local.Ui.PetScale);
             quietMode = local.Ui.PetQuiet;
 
@@ -124,18 +124,13 @@ namespace Xiaosiyou {
             RestorePetPosition();
             Theme.Initialize(Application.Current, local.Ui.ThemeMode);
 
-            var assembly = Assembly.GetExecutingAssembly();
-            using (var image = assembly.GetManifestResourceStream("atlas.png")) {
-                atlas.BeginInit(); atlas.CacheOption = BitmapCacheOption.OnLoad; atlas.StreamSource = image; atlas.EndInit(); atlas.Freeze();
-            }
-            using (var reader = new StreamReader(assembly.GetManifestResourceStream("motion.json"))) {
-                var profile = new JavaScriptSerializer().Deserialize<Motion>(reader.ReadToEnd());
-                foreach (string name in rows.Keys) timings[name] = profile.animations[name].durations_ms;
-            }
+            // 基础图集只有待机和跑步需要独立计时，其他动作从桌宠动作表读取。
+            timings["idle"] = new[] {880,420,90,80,140,700};
+            timings["running-left"] = timings["running-right"] = Enumerable.Repeat(80,8).ToArray();
             timings["jumping"] = PetGesture.Jump.Delays;
             timings["落地"] = PetGesture.Landing.Delays;
             timings["running"] = PetGesture.Thinking.Delays;
-            string setting = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "outfit.txt");
+            string setting = Path.Combine(dataDirectory, "outfit.txt");
             string saved = File.Exists(setting) ? File.ReadAllText(setting).Trim() : "original";
             var outfits = new Dictionary<string, string> { { "original", "原装" }, { "white", "白花礼裙" }, { "navy", "海军蓝学院装" }, { "star", "星夜紫短斗篷" } };
             Wear(outfits.ContainsKey(saved) ? saved : "original");
@@ -933,7 +928,7 @@ namespace Xiaosiyou {
                 cell.Freeze();
                 gestureFrames[i] = cell;
             }
-            costume=key=="original"?null:LoadSheet(key+".png");
+            costume = LoadSheet(key+".png");
             outfit=key;
 
             var thumbs = new Dictionary<string, ImageSource>();
@@ -942,23 +937,29 @@ namespace Xiaosiyou {
                     thumbs[g.Name] = gestureFrames[g.PreviewFrame];
                 }
             }
-            var jumpThumb = gestureFrames[PetGesture.Jump.PreviewFrame];
-            thumbs["jumping"] = jumpThumb;
-
-            var runThumb = costume != null
-                ? new CroppedBitmap(costume, new Int32Rect(8 % 4 * 192, 8 / 4 * 208, 192, 208))
-                : new CroppedBitmap(atlas, new Int32Rect(0, 208, 192, 208));
-            runThumb.Freeze();
-            thumbs["run"] = runThumb;
+            thumbs["jumping"] = gestureFrames[PetGesture.Jump.PreviewFrame];
+            thumbs["run"] = BaseFrame("running-right", 0);
 
             Theme.SetGestureThumbnails(thumbs);
-            Theme.ApplyOutfit(key, costume ?? atlas);
+            Theme.ApplyOutfit(key, costume);
         }
         static BitmapImage LoadSheet(string name){
             using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(name)){
                 var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
                 image.StreamSource=stream;image.EndInit();image.Freeze();return image;
             }
+        }
+        BitmapSource BaseFrame(string name, int index) {
+            // 原装每行 8 格，左右跑各一行。其余服装每行 4 格，左跑用镜像。
+            int columns = costume.PixelWidth / 192;
+            int slot;
+            if (outfit == "original")
+                slot = index + (name == "idle" ? 0 : name == "running-left" ? 16 : 8);
+            else
+                slot = name == "idle" ? (index == 2 || index == 3 ? 1 : 0) : 8 + index;
+            var pose = new CroppedBitmap(costume, new Int32Rect(slot % columns * 192, slot / columns * 208, 192, 208));
+            pose.Freeze();
+            return pose;
         }
         void Display() {
             sprite.RenderTransformOrigin=new Point(.5,.5);
@@ -974,21 +975,11 @@ namespace Xiaosiyou {
                 sprite.Source = gestureFrames[PetGesture.Thinking.Frames[frame]];
             } else if (action == "idle" && gaze != 4 && frame != 2 && frame != 3) {
                 sprite.Source = gestureFrames[PetGesture.Gaze.Frames[gaze]];
-            }else if(costume!=null){
-                int pose=0;
-                switch(action){
-                    case "idle":pose=frame==2||frame==3?1:0;break;
-                    case "running-right":
-                    case "running-left":
-                        // 衣服图集的后两行按落脚顺序存放完整的八帧跑步周期。
-                        pose = 8 + frame;
-                        if (action == "running-left") sprite.RenderTransform = new ScaleTransform(-1, 1);
-                        break;
-                    case "failed":pose=1;break;
-                    case "review":pose=frame<2?6:7;break;
-                }
-                sprite.Source=new CroppedBitmap(costume,new Int32Rect(pose%4*192,pose/4*208,192,208));
-            }else sprite.Source = new CroppedBitmap(atlas, new Int32Rect(frame * 192, rows[action] * 208, 192, 208));
+            } else {
+                if (outfit != "original" && action == "running-left")
+                    sprite.RenderTransform = new ScaleTransform(-1, 1);
+                sprite.Source = BaseFrame(action, frame);
+            }
             timer.Interval = TimeSpan.FromMilliseconds(timings[action][frame]);
         }
         void Rest() {
@@ -1097,7 +1088,5 @@ namespace Xiaosiyou {
             while (position >= timings[action][next]) position -= timings[action][next++];
             if (next != frame) { frame = next; Display(); }
         }
-        public class Motion { public Dictionary<string, Animation> animations { get; set; } }
-        public class Animation { public int[] durations_ms { get; set; } }
     }
 }

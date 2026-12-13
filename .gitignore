@@ -25,6 +25,11 @@
 !/desktop-pet/star.png
 !/desktop-pet/navy.png
 !/desktop-pet/Xiaosiyou.ico
+!/desktop-pet/original.png
+!/desktop-pet/icon-source.png
+!/desktop-pet/requirements.txt
+!/desktop-pet/package.ps1
+!/desktop-pet/setup.nsi
 __pycache__/
 *.tmp
 *.bak

@@ -43,7 +43,7 @@ namespace Xiaosiyou {
         public ChatDesk(LocalChat local, Action<string> play) {
             store = local;
             animate = play;
-            files = new Conversations(AppDomain.CurrentDomain.BaseDirectory, store);
+            files = new Conversations(store);
 
             Title = "小丝侑 · 对话";
             Width = 820;
