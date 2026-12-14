@@ -55,6 +55,17 @@ Section "小丝侑"
         available:
     ${EndIf}
     SetOutPath "$INSTDIR"
+    ; 只检查目标文件的写入占用，不触碰正在运行的便携版或用户数据。
+    checkApp:
+        IfFileExists "$INSTDIR\Xiaosiyou.exe" 0 installApp
+        System::Call 'kernel32::CreateFileW(w "$INSTDIR\Xiaosiyou.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r1'
+        StrCmp $1 -1 busyApp
+        System::Call 'kernel32::CloseHandle(p r1)'
+        Goto installApp
+    busyApp:
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "程序正在运行或目录不可写。请从托盘退出小丝侑，确认写入权限后重试。" /SD IDCANCEL IDRETRY checkApp
+        Abort
+    installApp:
     File "dist\Xiaosiyou.exe"
     ClearErrors
     WriteUninstaller "$INSTDIR\Uninstall.exe"

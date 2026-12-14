@@ -204,7 +204,7 @@ namespace Xiaosiyou {
             return new FocusVerdict { Method = "error", Comment = "模型未给出明确判断，本次不计入统计。" };
         }
 
-        static FocusVerdict BuildVerdict(IntPtr fg, string procName, string winTitle, string method, string rawReply) {
+        internal static FocusVerdict BuildVerdict(IntPtr fg, string procName, string winTitle, string method, string rawReply) {
             bool? slacking = null;
             string comment = "";
             string[] lines = (rawReply ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);

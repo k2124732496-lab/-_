@@ -408,6 +408,7 @@ namespace Xiaosiyou {
                 Ui.Settings(owner, store);
                 foreach (var p in panels.Values) p.Sync();
             });
+            AddMenuItem(owner, menu, "专注账本与本周统计", "clock", delegate { FocusLog.Show(owner, store); });
             AddMenuItem(owner, menu, "编辑人物设定 · Memory.md", "edit", delegate {
                 try { Process.Start("notepad.exe", "\"" + store.PersonaPath + "\""); } catch (Exception) { }
             });
@@ -593,7 +594,7 @@ namespace Xiaosiyou {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
             var title = new TextBlock {
-                Text = c.ToString(),
+                Text = (c.Pinned ? "★  " : "") + c.ToString(),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
                 FontSize = 13
@@ -665,6 +666,12 @@ namespace Xiaosiyou {
             ren.Click += delegate { Rename(c); };
             var del = Theme.MenuEntry("删除对话", "trash", true);
             del.Click += delegate { Delete(c); };
+            var pin = Theme.MenuEntry(c.Pinned ? "取消置顶" : "置顶对话", "sparkle");
+            pin.Click += delegate {
+                try { files.TogglePin(c); }
+                catch (Exception ex) { Ui.Alert(this, "置顶失败", ex.Message); }
+            };
+            menu.Items.Add(pin);
             menu.Items.Add(pop);
             menu.Items.Add(ren);
             menu.Items.Add(new Separator());
@@ -820,7 +827,7 @@ namespace Xiaosiyou {
             right.Children.Add(closeBtn);
 
             var titleTb = new TextBlock {
-                Text = c.ToString(),
+                Text = (c.Pinned ? "★  " : "") + c.ToString(),
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,

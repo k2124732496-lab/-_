@@ -61,6 +61,7 @@ namespace Xiaosiyou {
         public double PetLeft { get; set; }
         public double PetTop { get; set; }
         public double PetScale { get; set; }
+        public int SoundMode { get; set; }
         public bool PetQuiet { get; set; }
         public bool DisableCare { get; set; }
         public bool DisableSummary { get; set; }
@@ -143,6 +144,15 @@ namespace Xiaosiyou {
         public void SaveUi() {
             try { Save("ui", Ui); } catch (IOException) { }
             if (UiChanged != null) UiChanged();
+        }
+
+        public bool Remember(string text) {
+            text = text.Trim();
+            if (text.Length == 0 || Memories.Contains(text)) return false;
+            var next = new List<string>(Memories) { text };
+            Save("memories", next);
+            Memories = next;
+            return true;
         }
 
         public static string MemoryCommand(string question) {

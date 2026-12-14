@@ -17,7 +17,7 @@ namespace Xiaosiyou {
         static readonly Regex BulletRegex = new Regex(@"^\s*[-*•]\s+(.+)$");
         static readonly Regex OrderedRegex = new Regex(@"^\s*(\d+\.)\s+(.+)$");
         static readonly Regex TableSepRegex = new Regex(@"^\s*\|?[\s:-]+\|[\s|:-]*$");
-        static readonly Regex InlineRegex = new Regex(@"(\[[^\]\r\n]+\]\(https?://[^\s\)\r\n]+\)|https?://[^\s<>\)\]\r\n]+|`[^`\r\n]+`|\*\*[^*\r\n]+\*\*|\*[^*\r\n]+\*)");
+        static readonly Regex InlineRegex = new Regex(@"((?<!\\)\$\$[^\r\n]+?\$\$|(?<![\\$])\$(?![\s$])[^$\r\n]+?(?<!\s)\$(?![\d$])|\[[^\]\r\n]+\]\(https?://[^\s\)\r\n]+\)|https?://[^\s<>\)\]\r\n]+|`[^`\r\n]+`|\*\*[^*\r\n]+\*\*|\*[^*\r\n]+\*)");
         static readonly Regex CodeTokenRegex = new Regex(
             @"(?<comment>//[^\r\n]*|/\*[\s\S]*?\*/|#[^\r\n]*)" +
             @"|(?<str>""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*')" +
@@ -28,7 +28,7 @@ namespace Xiaosiyou {
             string text = (markdown ?? "").Replace("\r\n", "\n").Trim();
             if (text.Length == 0) return PlainBox("", text);
 
-            bool hasMarkdown = text.IndexOf("```", StringComparison.Ordinal) >= 0
+            bool hasMarkdown = text.Contains("$$") || (text.IndexOf('$') >= 0 && InlineRegex.IsMatch(text)) || text.IndexOf("```", StringComparison.Ordinal) >= 0
                 || text.IndexOf('`') >= 0
                 || text.IndexOf("**", StringComparison.Ordinal) >= 0
                 || text.IndexOf("http://", StringComparison.OrdinalIgnoreCase) >= 0
@@ -58,6 +58,20 @@ namespace Xiaosiyou {
                     }
                     if (i < lines.Length) i++;
                     AddBlock(stack, CodeBlock(lang, code.ToString()), ref first, 8);
+                    continue;
+                }
+
+                int last;
+                if (DisplayEnd(lines,i,out last)) {
+                    string raw = String.Join("\n",lines,i,last-i+1).Trim();
+                    string formula = raw.Substring(2,raw.Length-4).Trim();
+                    var layout = MathText.Layout(formula,17);
+                    layout.HorizontalAlignment = HorizontalAlignment.Center;
+                    var math = new ScrollViewer { Content=layout, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
+                        VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, MaxWidth=isUser ? 416 : 480 };
+                    AttachParagraphMenu(math,raw,text);
+                    AddBlock(stack,math,ref first,8);
+                    i=last+1;
                     continue;
                 }
 
@@ -131,7 +145,7 @@ namespace Xiaosiyou {
                 while (i < lines.Length) {
                     string cur = lines[i];
                     string ct = cur.TrimStart();
-                    if (String.IsNullOrWhiteSpace(cur)
+                    if (DisplayEnd(lines,i,out last) || String.IsNullOrWhiteSpace(cur)
                         || ct.StartsWith("```", StringComparison.Ordinal)
                         || ct.StartsWith(">", StringComparison.Ordinal)
                         || (i + 1 < lines.Length && cur.IndexOf('|') >= 0 && TableSepRegex.IsMatch(lines[i + 1]))
@@ -145,6 +159,18 @@ namespace Xiaosiyou {
             }
 
             return stack;
+        }
+
+        static bool DisplayEnd(string[] lines, int start, out int end) {
+            end=start;
+            string first=lines[start].Trim();
+            if (!first.StartsWith("$$")) return false;
+            if (first.Length>3 && first.EndsWith("$$")) return true;
+            for (int i=start+1;i<lines.Length;i++) {
+                if (lines[i].TrimStart().StartsWith("```")) break;
+                if (lines[i].TrimEnd().EndsWith("$$")) { end=i; return true; }
+            }
+            return false;
         }
 
         static void AddBlock(StackPanel parent, FrameworkElement element, ref bool first, double topMargin) {
@@ -401,7 +427,11 @@ namespace Xiaosiyou {
                     inlines.Add(new Run(text.Substring(pos, m.Index - pos)));
                 }
                 string token = m.Value;
-                if (token.StartsWith("[", StringComparison.Ordinal)) {
+                if (token.StartsWith("$")) {
+                    int delimiter = token.StartsWith("$$") ? 2 : 1;
+                    var math = MathText.Layout(token.Substring(delimiter,token.Length-2*delimiter),15);
+                    inlines.Add(new InlineUIContainer(math) { BaselineAlignment=BaselineAlignment.Center });
+                } else if (token.StartsWith("[", StringComparison.Ordinal)) {
                     int mid = token.IndexOf("](", StringComparison.Ordinal);
                     if (mid > 1 && token.EndsWith(")", StringComparison.Ordinal)) {
                         string label = token.Substring(1, mid - 1);

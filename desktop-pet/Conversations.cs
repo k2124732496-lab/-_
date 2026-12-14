@@ -11,6 +11,7 @@ using Microsoft.VisualBasic.FileIO;
 namespace Xiaosiyou {
     class Conversation {
         public string Id {get;set;}
+        public bool Pinned {get;set;}
         public bool Deep {get;set;}
         public bool Ocr {get;set;}
         public string WindowTitle {get;set;}
@@ -112,8 +113,17 @@ namespace Xiaosiyou {
             if(File.Exists(c.FilePath))File.Replace(tmp,c.FilePath,null);else File.Move(tmp,c.FilePath);
             c.Raw=raw;c.Lines=Parse(c.Body);c.UpdatedUtc=DateTime.UtcNow;
         }
+        public void TogglePin(Conversation c) {
+            Refresh();
+            if (!Items.Contains(c)) return;
+            c.Pinned = !c.Pinned;
+            try { Write(c); }
+            catch { c.Pinned = !c.Pinned; throw; }
+            SortItems();
+            Notify();
+        }
         void SortItems() {
-            Items.Sort((a, b) => b.UpdatedUtc.CompareTo(a.UpdatedUtc));
+            Items.Sort((a, b) => a.Pinned == b.Pinned ? b.UpdatedUtc.CompareTo(a.UpdatedUtc) : b.Pinned.CompareTo(a.Pinned));
         }
         void Notify(){if(Changed!=null)Changed();}
         public void Refresh() {
@@ -128,7 +138,9 @@ namespace Xiaosiyou {
                 if(c.FilePath!=path){c.FilePath=path;c.AutoTitle=false;changed=true;}
                 DateTime mtime = File.GetLastWriteTimeUtc(path);
                 if(c.UpdatedUtc!=mtime){c.UpdatedUtc=mtime;changed=true;}
-                if(c.Raw!=raw){string body=meta==null?raw:raw.Substring(end+5);
+                if(c.Raw!=raw){
+                    if(meta!=null)c.Pinned=meta.Pinned;
+                    string body=meta==null?raw:raw.Substring(end+5);
                     if(c.Body!=body){c.Body=body;c.Revision++;c.ReasoningByIndex.Clear();c.ThinkSecondsByIndex.Clear();}c.Raw=raw;c.Lines=Parse(body);changed=true;
                     if(c.Lines.Count==0 && c.ToString().StartsWith("新对话"))c.AutoTitle=true;
                 }

@@ -15,7 +15,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace Xiaosiyou {
-    class Pet : Window {
+    partial class Pet : Window {
         // 桌宠整体缩放：窗口与图集单帧同比例，图片会跟着窗口等比缩放；
         // 跑跳位移与摸头阈值按同一比例缩，动作幅度和手感才和体型匹配。
         double petScale = 2.0 / 3.0;
@@ -36,31 +36,7 @@ namespace Xiaosiyou {
 
         readonly Image sprite = new Image();
         readonly DispatcherTimer timer = new DispatcherTimer();
-        DispatcherTimer focusTimer;
-        int focusSecondsLeft;
-        int focusMinutesTotal;
-        FocusConfig activeFocus;
-        string lastFocusGoal = "";
-        CancellationTokenSource focusCts;
-        bool focusPaused;
-        int pauseSecondsLeft;
-        int nextInspectInSec;
-        bool inspectingNow, inspectionPaused;
-        CancellationTokenSource inspection;
-        MenuItem inspectionToggle;
-        int focusCheckCount;
-        int focusFocusedCount;
-        int focusSlackCount;
-        int consecutiveSlacks;
-        bool focusPlaqueAlert;
-        bool quietOverriddenByFocus;
-        bool petMovedForCatch;
-        double preCatchLeft;
-        double preCatchTop;
-        MenuItem focusPauseMenu;
-        MenuItem focusInspectMenu;
-        MenuItem focusStopMenu;
-        System.Windows.Forms.MenuItem trayFocusStop;
+        readonly FocusController focus;
         readonly Stopwatch travel = new Stopwatch();
         readonly Stopwatch idleTime = new Stopwatch();
         readonly Random random = new Random();
@@ -72,8 +48,6 @@ namespace Xiaosiyou {
         readonly LocalChat local;
         readonly ChatDesk chat;
         readonly PetBubble bubble;
-        readonly FocusPlaque focusPlaque;
-        readonly FocusCatchBanner focusBanner;
         System.Windows.Forms.NotifyIcon tray;
         int waiting;
         BitmapImage costume;
@@ -137,11 +111,7 @@ namespace Xiaosiyou {
 
             Content = Theme.PetStage(sprite, petScale);
             bubble = new PetBubble(this);
-            focusPlaque = new FocusPlaque(this);
-            focusPlaque.OnTogglePause = ToggleFocusPause;
-            focusPlaque.OnManualInspect = TriggerManualInspect;
-            focusPlaque.OnRequestStop = RequestStopFocus;
-            focusBanner = new FocusCatchBanner(this);
+            focus = new FocusController(this);
             InitTray();
 
             KeyDown += delegate(object sender, KeyEventArgs e) {
@@ -155,6 +125,7 @@ namespace Xiaosiyou {
                 else if(waiting==0)Play(signal);
             });
             chat.BackgroundReplyReady += delegate(Conversation conv, string preview) {
+                Notify(Cue.Reply);
                 bubble.Say("回完啦：" + preview, 5500, delegate {
                     ShowChat();
                     chat.OpenConversation(conv);
@@ -169,7 +140,7 @@ namespace Xiaosiyou {
             };
             MouseLeave += delegate {
                 patWindow.Reset();
-                if (quietMode && focusSecondsLeft <= 0) Opacity = 0.45;
+                if (quietMode && !focus.Active) Opacity = 0.45;
             };
             if (String.IsNullOrEmpty(local.Settings.Text.ProtectedKey))
                 ContentRendered += delegate { if (!chat.IsVisible) ShowChat(); };
@@ -188,10 +159,7 @@ namespace Xiaosiyou {
                         UnregisterHotKey(hwnd, HOTKEY_PREFILL_CLIP);
                     }
                 } catch (Exception) { }
-                if (focusCts != null) { focusCts.Cancel(); focusCts.Dispose(); focusCts = null; }
-                if (focusTimer != null) { focusTimer.Stop(); focusTimer = null; }
-                if (focusBanner != null) focusBanner.Close();
-                if (focusPlaque != null) focusPlaque.Close();
+                focus.Close();
                 if (bubble != null) bubble.Close();
                 if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
             };
@@ -230,42 +198,7 @@ namespace Xiaosiyou {
                 string key=pair.Key;var item=Theme.MenuEntry(pair.Value);item.IsCheckable=true;item.IsChecked=outfit==key;wardrobe.Items.Add(item);
                 item.Click+=delegate{if(walk!=null || gesture==PetGesture.Prop)Play("idle");Wear(key);File.WriteAllText(setting,key);foreach(MenuItem choice in wardrobe.Items)choice.IsChecked=choice==item;Display();};
             }
-            var focusMenu = Theme.MenuEntry("专注计时", "clock");
-            menu.Items.Add(focusMenu);
-            var openFocus = Theme.MenuEntry("开启专注番茄钟…");
-            openFocus.FontWeight = FontWeights.SemiBold;
-            openFocus.Click += delegate { OpenFocusStartDialog(25); };
-            focusMenu.Items.Add(openFocus);
-            int[] focusDurations = { 15, 25, 45 };
-            foreach (int mins in focusDurations) {
-                int m = mins;
-                var fm = Theme.MenuEntry(m == 25 ? "快速 25 分钟（番茄钟）" : "快速 " + m + " 分钟");
-                fm.Click += delegate { OpenFocusStartDialog(m); };
-                focusMenu.Items.Add(fm);
-            }
-            focusMenu.Items.Add(new Separator());
-            focusPauseMenu = Theme.MenuEntry("暂停专注（3 分钟缓冲）");
-            focusPauseMenu.IsEnabled = false;
-            focusPauseMenu.Click += delegate { ToggleFocusPause(); };
-            focusMenu.Items.Add(focusPauseMenu);
-            inspectionToggle = Theme.MenuEntry("暂停巡检与截图");
-            inspectionToggle.IsEnabled = false;
-            inspectionToggle.Click += delegate {
-                inspectionPaused = !inspectionPaused;
-                if (inspectionPaused && inspection != null) inspection.Cancel();
-                UpdateFocusUi();
-            };
-            focusMenu.Items.Add(inspectionToggle);
-
-            focusInspectMenu = Theme.MenuEntry("立即抽查一次");
-            focusInspectMenu.IsEnabled = false;
-            focusInspectMenu.Click += delegate { TriggerManualInspect(); };
-            focusMenu.Items.Add(focusInspectMenu);
-
-            focusStopMenu = Theme.MenuEntry("结束当前专注");
-            focusStopMenu.IsEnabled = false;
-            focusStopMenu.Click += delegate { RequestStopFocus(); };
-            focusMenu.Items.Add(focusStopMenu);
+            focus.AddMenu(menu);
 
             var sizeMenu = Theme.MenuEntry("体型大小");
             menu.Items.Add(sizeMenu);
@@ -294,10 +227,25 @@ namespace Xiaosiyou {
                 quietItem.IsChecked = quietMode;
                 local.Ui.PetQuiet = quietMode;
                 local.SaveUi();
-                Opacity = (quietMode && focusSecondsLeft <= 0 && !IsMouseOver) ? 0.45 : 1.0;
+                Opacity = (quietMode && !focus.Active && !IsMouseOver) ? 0.45 : 1.0;
                 if (quietMode && automaticMotion) Play("idle");
             };
             menu.Items.Add(quietItem);
+            var audio = Theme.MenuEntry("提示音");
+            string[] modes = { "静音", "轻提示音", "本地中文语音" };
+            for (int i = 0; i < modes.Length; i++) {
+                int mode = i;
+                var choice = Theme.MenuEntry(modes[i]);
+                choice.IsCheckable = true;
+                choice.IsChecked = local.Ui.SoundMode == mode;
+                choice.Click += delegate {
+                    local.Ui.SoundMode = mode;
+                    local.SaveUi();
+                    foreach (MenuItem item in audio.Items) item.IsChecked = item == choice;
+                };
+                audio.Items.Add(choice);
+            }
+            menu.Items.Add(audio);
             var careItem = Theme.MenuEntry("主动问候与休息提醒");
             careItem.IsCheckable = true;
             careItem.IsChecked = !local.Ui.DisableCare;
@@ -311,7 +259,7 @@ namespace Xiaosiyou {
             careTimer.Tick += delegate {
                 bool available = IsVisible && action == "idle" && !chat.IsBusy && !chat.InUse &&
                     !dragging && !IsMouseCaptured && !menu.IsOpen && !bubble.IsVisible;
-                string tip = care.Tick(!quietMode && !local.Ui.DisableCare && focusSecondsLeft == 0, available);
+                string tip = care.Tick(!quietMode && !local.Ui.DisableCare && !focus.Active, available);
                 if (tip != null) {
                     bubble.Say(tip, 5500);
                     Play(CompanionCare.Night(DateTime.Now) ? "打哈欠" : "微笑", true);
@@ -342,7 +290,7 @@ namespace Xiaosiyou {
                         double fromX = Left, fromY = Top;
                         try { DragMove(); } finally {
                             dragging = false; Rest(); Display();
-                            petMovedForCatch = false;
+                            focus.OnDragged();
                             local.Ui.HasPetPos = true;
                             local.Ui.PetLeft = Left;
                             local.Ui.PetTop = Top;
@@ -403,7 +351,7 @@ namespace Xiaosiyou {
                 frame++;
                 if (frame >= timings[action].Length) {
                     frame = 0;
-                    if (action == "idle" && !quietMode && focusSecondsLeft <= 0 &&
+                    if (action == "idle" && !quietMode && !focus.Active &&
                         idleTime.ElapsedMilliseconds >= idleDelay && !IsMouseOver &&
                         !IsMouseCaptured && !dragging && !menu.IsOpen && !chat.InUse && !chat.IsBusy && IsVisible) {
                         string idleAct = ChooseIdleAction();
@@ -443,6 +391,9 @@ namespace Xiaosiyou {
             // 首次显示窗口后再开始计时，启动和资源加载不会跳过抬手阶段。
             Play("idle");
             ContentRendered += StartGreeting;
+        }
+        void Notify(Cue cue) {
+            if (!quietMode) PetSound.Play(local.Ui.SoundMode, cue);
         }
         void StartGreeting(object sender, EventArgs args) {
             ContentRendered -= StartGreeting;
@@ -500,11 +451,7 @@ namespace Xiaosiyou {
                 }));
             });
             trayMenu.MenuItems.Add("-");
-            trayMenu.MenuItems.Add("开启专注番茄钟…", delegate { Dispatcher.BeginInvoke(new Action(delegate { OpenFocusStartDialog(25); })); });
-            trayFocusStop = new System.Windows.Forms.MenuItem("结束专注", delegate { Dispatcher.BeginInvoke(new Action(RequestStopFocus)); }) {
-                Enabled = false
-            };
-            trayMenu.MenuItems.Add(trayFocusStop);
+            focus.AddTray(trayMenu);
             trayMenu.MenuItems.Add("-");
             trayMenu.MenuItems.Add("退出小丝侑", delegate { Dispatcher.BeginInvoke(new Action(Close)); });
 
@@ -594,331 +541,6 @@ namespace Xiaosiyou {
             Display();
         }
 
-        void OpenFocusStartDialog(int defaultMinutes) {
-            if (focusSecondsLeft > 0) {
-                if (Ui.Confirm(this, "番茄钟正在运行", "当前还有一轮专注正在进行，要先结束它并开启新的一轮吗？")) {
-                    StopFocus(false);
-                } else {
-                    return;
-                }
-            }
-            bool hasVision = FocusGuard.HasEndpoint(local.Settings.Vision);
-            bool hasText = FocusGuard.HasEndpoint(local.Settings.Text);
-            var cfg = Ui.StartFocusDialog(this, lastFocusGoal, defaultMinutes, hasVision, hasText);
-            if (cfg != null) StartFocus(cfg);
-        }
-
-        void StartFocus(FocusConfig cfg) {
-            if (focusCts != null) { focusCts.Cancel(); focusCts.Dispose(); focusCts = null; }
-            focusCts = new CancellationTokenSource();
-            activeFocus = cfg;
-            inspectionPaused = false;
-            if (!String.IsNullOrWhiteSpace(cfg.Goal)) lastFocusGoal = cfg.Goal;
-
-            focusMinutesTotal = cfg.Minutes;
-            focusSecondsLeft = cfg.Minutes * 60;
-            focusPaused = false;
-            pauseSecondsLeft = 0;
-            inspectingNow = false;
-            focusCheckCount = 0;
-            focusFocusedCount = 0;
-            focusSlackCount = 0;
-            consecutiveSlacks = 0;
-            focusPlaqueAlert = false;
-            petMovedForCatch = false;
-
-            if (quietMode) {
-                quietOverriddenByFocus = true;
-                Opacity = 1.0;
-            }
-
-            if (focusTimer == null) {
-                focusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-                focusTimer.Tick += OnFocusTick;
-            }
-            if (automaticMotion) Play("idle");
-
-            bool canInspect = cfg.MaxIntervalSec > 0 && (FocusGuard.HasEndpoint(local.Settings.Vision) || FocusGuard.HasEndpoint(local.Settings.Text));
-            ScheduleNextInspection(cfg, 0);
-            focusPlaque.StartSession(cfg.Goal, focusSecondsLeft, canInspect);
-            UpdateFocusUi();
-            focusTimer.Start();
-
-            if (waiting == 0) Play("微笑");
-            string tip = canInspect
-                ? "专注开始！我会每隔几分钟悄悄检查一下你有没有摸鱼哦。"
-                : "开始 " + cfg.Minutes + " 分钟倒计时啦，我会安静陪在旁边。";
-            bubble.Say(tip, 3600);
-        }
-
-        void ScheduleNextInspection(FocusConfig cfg, int overrideSeconds) {
-            if (cfg == null || cfg.MaxIntervalSec <= 0) {
-                nextInspectInSec = 0;
-                return;
-            }
-            if (overrideSeconds > 0) {
-                nextInspectInSec = overrideSeconds;
-                return;
-            }
-            int min = Math.Max(60, cfg.MinIntervalSec);
-            int max = Math.Max(min, cfg.MaxIntervalSec);
-            nextInspectInSec = random.Next(min, max + 1);
-        }
-
-        void ToggleFocusPause() {
-            if (focusSecondsLeft <= 0) return;
-            if (!focusPaused) {
-                focusPaused = true;
-                if (inspection != null) inspection.Cancel();
-                pauseSecondsLeft = 180;
-                bubble.Say("暂离缓冲开始，最多暂停 3 分钟哦。", 2800);
-            } else {
-                focusPaused = false;
-                pauseSecondsLeft = 0;
-                bubble.Say("欢迎回来，继续专心冲刺！", 2400);
-            }
-            UpdateFocusUi();
-        }
-
-        void TriggerManualInspect() {
-            if (focusSecondsLeft <= 0 || inspectingNow) return;
-            if (focusPaused || inspectionPaused) return;
-            RunFocusInspectionAsync(true);
-        }
-
-        void OnFocusTick(object sender, EventArgs e) {
-            if (focusPaused) {
-                if (pauseSecondsLeft <= 1) {
-                    focusPaused = false;
-                    pauseSecondsLeft = 0;
-                    bubble.Say("3 分钟缓冲到啦，我把番茄钟继续走起来了哦。", 3000);
-                } else {
-                    pauseSecondsLeft--;
-                    UpdateFocusUi();
-                    return;
-                }
-            }
-
-            if (focusSecondsLeft <= 1) {
-                StopFocus(true);
-                return;
-            }
-            focusSecondsLeft--;
-
-            if (activeFocus != null && activeFocus.MaxIntervalSec > 0 && !inspectionPaused && !inspectingNow && nextInspectInSec > 0) {
-                nextInspectInSec--;
-                if (nextInspectInSec <= 0) {
-                    RunFocusInspectionAsync(false);
-                }
-            }
-            UpdateFocusUi();
-        }
-
-        async void RunFocusInspectionAsync(bool manual) {
-            if (focusSecondsLeft <= 0 || inspectingNow || focusPaused || inspectionPaused ||
-                activeFocus == null || activeFocus.MaxIntervalSec <= 0) return;
-            // 即使本次超时或中途暂停，也保留下一次调度。
-            ScheduleNextInspection(activeFocus, 180);
-
-            inspectingNow = true;
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(focusCts.Token);
-            inspection = cts;
-            var cfg = activeFocus;
-            focusPlaque.SetInspecting(true);
-            UpdateFocusUi();
-
-            try {
-                FocusVerdict verdict = await FocusGuard.InspectAsync(local, cfg, cts.Token);
-                if (focusSecondsLeft <= 0 || (cts != null && cts.IsCancellationRequested)) return;
-
-                if (!verdict.Checked) {
-                    if (verdict.SkippedSelf) {
-                        if (manual) bubble.Say("当前窗口已跳过，本次不计入统计。", 2800);
-                        ScheduleNextInspection(cfg, 90);
-                    } else if (verdict.Method == "error") {
-                        if (manual) bubble.Say("抽查出错：" + verdict.Comment, 3600);
-                        ScheduleNextInspection(cfg, 180);
-                    } else {
-                        ScheduleNextInspection(cfg, 180);
-                    }
-                    return;
-                }
-
-                focusCheckCount++;
-                if (!verdict.IsSlacking) {
-                    focusFocusedCount++;
-                    consecutiveSlacks = 0;
-                    focusPlaqueAlert = false;
-                    focusBanner.Dismiss();
-                    RestoreFromCatchPosition();
-                    if (waiting == 0) Play(random.Next(2) == 0 ? "微笑" : "开心");
-                    bubble.Say(verdict.Comment, 2500);
-                    ScheduleNextInspection(cfg, 0);
-                } else {
-                    focusSlackCount++;
-                    consecutiveSlacks++;
-                    focusPlaqueAlert = true;
-                    ScheduleNextInspection(cfg, 60);
-                    bubble.HideImmediate();
-
-                    if (consecutiveSlacks == 1) {
-                        if (waiting == 0) Play("生气");
-                        bubble.Say("抓到摸鱼啦！" + verdict.Comment, 6000);
-                    } else if (consecutiveSlacks == 2) {
-                        MoveToCatchCenter();
-                        if (waiting == 0) Play("生气");
-                        ShowCatchAlert(verdict, false);
-                    } else {
-                        bool minimized = cfg.AllowMinimize && FocusGuard.MinimizeWindow(verdict.WindowHandle);
-                        MoveToCatchCenter();
-                        if (waiting == 0) Play("生气");
-                        ShowCatchAlert(verdict, minimized);
-                    }
-                }
-            } catch (OperationCanceledException) {
-                if (manual && !cts.IsCancellationRequested) bubble.Say("巡检请求超时，稍后再试。", 3200);
-            } catch (Exception ex) {
-                if (manual && !cts.IsCancellationRequested) bubble.Say("抽查暂时不可用：" + ex.Message, 3200);
-            } finally {
-                cts.Dispose();
-                if (inspection == cts && activeFocus == cfg) {
-                    inspection = null;
-                    inspectingNow = false;
-                    focusPlaque.SetInspecting(false);
-                    UpdateFocusUi();
-                }
-            }
-        }
-
-        void ShowCatchAlert(FocusVerdict verdict, bool minimized) {
-            focusBanner.ShowCatch(
-                consecutiveSlacks,
-                verdict.Comment,
-                verdict.WindowTitle,
-                minimized,
-                delegate {
-                    RestoreFromCatchPosition();
-                },
-                delegate {
-                    RestoreFromCatchPosition();
-                    consecutiveSlacks = 0;
-                    if (focusSlackCount > 0) focusSlackCount--;
-                    focusFocusedCount++;
-                    focusPlaqueAlert = false;
-                    ScheduleNextInspection(activeFocus, 0);
-                    UpdateFocusUi();
-                    if (waiting == 0) Play("微笑");
-                    bubble.Say("原来是在查正经资料呀，那我放过你这一次～", 2600);
-                });
-        }
-
-        void MoveToCatchCenter() {
-            if (!petMovedForCatch) {
-                preCatchLeft = Left;
-                preCatchTop = Top;
-                petMovedForCatch = true;
-            }
-            var screen = System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle);
-            var area = screen.WorkingArea;
-            var source = PresentationSource.FromVisual(this);
-            var toDip = source != null && source.CompositionTarget != null
-                ? source.CompositionTarget.TransformFromDevice
-                : Matrix.Identity;
-            var min = toDip.Transform(new Point(area.Left, area.Top));
-            var max = toDip.Transform(new Point(area.Right, area.Bottom));
-            Left = min.X + ((max.X - min.X) - Width) * 0.5;
-            Top = min.Y + (max.Y - min.Y) * 0.22;
-            if (!IsVisible) Show();
-            Topmost = true;
-            Activate();
-        }
-
-        void RestoreFromCatchPosition() {
-            if (!petMovedForCatch) return;
-            petMovedForCatch = false;
-            Left = preCatchLeft;
-            Top = preCatchTop;
-        }
-
-        void RequestStopFocus() {
-            if (focusSecondsLeft <= 0) return;
-            int mm = focusSecondsLeft / 60;
-            int ss = focusSecondsLeft % 60;
-            string clock = mm.ToString("00") + ":" + ss.ToString("00");
-            string goal = activeFocus != null ? activeFocus.Goal : "";
-            if (Ui.ConfirmStopFocus(this, goal, clock)) {
-                StopFocus(false);
-            }
-        }
-
-        void StopFocus(bool completed) {
-            if (focusCts != null) { focusCts.Cancel(); focusCts.Dispose(); focusCts = null; }
-            if (focusTimer != null) focusTimer.Stop();
-            int mins = focusMinutesTotal;
-            int checks = focusCheckCount;
-            int focused = focusFocusedCount;
-
-            focusSecondsLeft = 0;
-            focusMinutesTotal = 0;
-            focusPaused = false;
-            pauseSecondsLeft = 0;
-            nextInspectInSec = 0;
-            inspectingNow = false;
-            focusPlaqueAlert = false;
-            consecutiveSlacks = 0;
-            activeFocus = null;
-            inspection = null;
-
-            focusBanner.Dismiss();
-            focusPlaque.HidePlaque();
-            RestoreFromCatchPosition();
-
-            if (quietOverriddenByFocus) {
-                quietOverriddenByFocus = false;
-                if (quietMode && !IsMouseOver) Opacity = 0.45;
-            }
-
-            UpdateFocusUi();
-            if (completed) {
-                if (waiting == 0) Play("开心");
-                string report = checks > 0
-                    ? mins + " 分钟专注达成！巡检 " + checks + " 次，专注率 " + ((int)Math.Round(focused * 100.0 / checks)) + "%。"
-                    : mins + " 分钟专注完成啦！起来喝口水、活动一下吧。";
-                bubble.Say(report, 6000, delegate { ShowChat(); });
-            } else {
-                bubble.Say("好，这次专注先到这里。", 2600);
-            }
-        }
-
-        void UpdateFocusUi() {
-            bool active = focusSecondsLeft > 0;
-            if (focusPauseMenu != null) {
-                focusPauseMenu.IsEnabled = active;
-                focusPauseMenu.Header = focusPaused ? "继续专注" : "暂停专注（3 分钟缓冲）";
-            }
-            inspectionToggle.IsEnabled = active && activeFocus.MaxIntervalSec > 0;
-            inspectionToggle.Header = inspectionPaused ? "恢复巡检与截图" : "暂停巡检与截图";
-            if (focusInspectMenu != null) {
-                bool canInspect = active && activeFocus != null && activeFocus.MaxIntervalSec > 0
-                    && !inspectingNow
-                    && (FocusGuard.HasEndpoint(local.Settings.Vision) || FocusGuard.HasEndpoint(local.Settings.Text));
-                focusInspectMenu.IsEnabled = canInspect && !inspectionPaused && !focusPaused;
-            }
-            if (focusStopMenu != null) focusStopMenu.IsEnabled = active;
-            if (trayFocusStop != null) trayFocusStop.Enabled = active;
-            if (!active) {
-                sprite.ToolTip = DefaultToolTip;
-                chat.SetFocusStatus(null, null);
-                return;
-            }
-            int mm = focusSecondsLeft / 60;
-            int ss = focusSecondsLeft % 60;
-            string clock = mm.ToString("00") + ":" + ss.ToString("00");
-            focusPlaque.SetSuspended(inspectionPaused, focusPaused);
-            focusPlaque.UpdateState(focusSecondsLeft, Math.Max(1, focusMinutesTotal * 60), focusPaused, pauseSecondsLeft, focusPlaqueAlert);
-            sprite.ToolTip = (focusPaused ? "专注已暂停：" : "专注进行中：") + clock + "（右击可暂停或结束）";
-            chat.SetFocusStatus((focusPaused ? "已暂停 " : "专注 ") + clock, RequestStopFocus);
-        }
         void Wear(string key){
             var sheet = LoadSheet(key+"-motion.png");
             int columns = sheet.PixelWidth / 192;

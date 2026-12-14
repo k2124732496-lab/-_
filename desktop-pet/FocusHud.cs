@@ -30,7 +30,8 @@ namespace Xiaosiyou {
         bool canInspect = true;
         bool isInspecting, suspended;
 
-        public void SetSuspended(bool pauseInspection, bool pauseClock) {
+        public void SetSuspended(bool pauseInspection, bool pauseClock, bool resting) {
+            pauseBtn.Visibility = resting ? Visibility.Collapsed : Visibility.Visible;
             suspended = pauseInspection;
             inspectBtn.IsEnabled = canInspect && !pauseInspection && !pauseClock && !isInspecting;
         }
