@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $compiler = (Get-Command $MakeNsis -CommandType Application).Source
 $dist = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-if (!(Test-Path "$PSScriptRoot\original-motion.png")) {
+if (!(Test-Path "$PSScriptRoot\motion\original-preview.png")) {
     & python -B "$PSScriptRoot\build_gesture_frames.py"
     if ($LASTEXITCODE) { throw 'Animation build failed.' }
 }

@@ -280,7 +280,7 @@ namespace Xiaosiyou {
             focusChip.Padding = new Thickness(9, 4, 9, 4);
             focusChip.Margin = new Thickness(0, 0, 8, 0);
             focusChip.Visibility = Visibility.Collapsed;
-            focusChip.ToolTip = "点击结束当前专注计时";
+            focusChip.ToolTip = "点击结束当前计时和后续循环";
             Theme.ChromeInteractive(focusChip);
             focusChip.Click += delegate {
                 if (focusStopAction != null) focusStopAction();

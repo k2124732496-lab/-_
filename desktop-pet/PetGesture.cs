@@ -32,7 +32,7 @@ namespace Xiaosiyou {
             DayWeight = dayWeight;
             NightWeight = nightWeight;
             var motion = motions[name];
-            PreviewFrame = motion.start + motion.frames[name == "慢走" ? 4 : motion.frames.Length / 2];
+            PreviewFrame = motions.Values.Count(item => item.start < motion.start);
             Frames = motion.frames.Select(index => motion.start + index).ToArray();
             Delays = motion.delays;
         }
@@ -70,6 +70,8 @@ namespace Xiaosiyou {
             "慢走", "慢走|走|散步|走一走|走两步|走几步|遛弯", "我慢慢走几步。",
             false, 32, 18);
 
+        public static readonly PetGesture Run = new PetGesture("小跑","","",false,0,0);
+        public static readonly PetGesture Breath = new PetGesture("呼吸","","",false,0,0);
         public static readonly PetGesture Landing = new PetGesture("落地","","",false,0,0);
         public static readonly PetGesture Jump = new PetGesture("起跳","","",false,0,0);
         public static readonly PetGesture Thinking = new PetGesture("思考","","",false,0,0);
@@ -78,6 +80,7 @@ namespace Xiaosiyou {
 
         public static readonly PetGesture[] All = {
             Walk, Prop,
+            new PetGesture("伸懒腰","伸懒腰|伸个懒腰|伸展","舒展一下，一起放松肩膀吧。",false,7,4),
             new PetGesture("坐下","坐下|坐一会|坐着","坐下来陪你。",false,24,12),
             new PetGesture("睡觉","睡觉|睡一会|打盹","我眯一会儿。",false,3,26),
             new PetGesture("鞠躬", "鞠躬|鞠个躬|行礼|行个礼|弯腰敬礼", "向你行个礼。", false, 0, 0),

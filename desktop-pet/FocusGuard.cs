@@ -15,6 +15,16 @@ namespace Xiaosiyou {
         public bool TitleOnly, FullScreen, AllowMinimize;
         public string[] Excluded = new string[0];
         public int Minutes = 25;
+        public int ShortBreak = 5, LongBreak = 15;
+
+        public FocusConfig BreakAfter(int round) {
+            bool longer = round % 4 == 0;
+            return new FocusConfig {
+                Minutes = longer ? LongBreak : ShortBreak,
+                Goal = longer ? "长休息" : "短休息",
+                MinIntervalSec = 0, MaxIntervalSec = 0
+            };
+        }
         public string Goal = "";
         public int MinIntervalSec = 300;
         public int MaxIntervalSec = 600;

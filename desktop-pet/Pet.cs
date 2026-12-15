@@ -43,15 +43,14 @@ namespace Xiaosiyou {
         int idleDelay;
         bool automaticMotion;
         double originX, originY, distance;
-        int cycle, duration;
+        int duration;
         readonly Dictionary<string, int[]> timings = new Dictionary<string, int[]>();
         readonly LocalChat local;
         readonly ChatDesk chat;
         readonly PetBubble bubble;
         System.Windows.Forms.NotifyIcon tray;
         int waiting;
-        BitmapImage costume;
-        BitmapSource[] gestureFrames;
+        readonly Dictionary<PetGesture, BitmapSource[]> clips = new Dictionary<PetGesture, BitmapSource[]>();
         string outfit;
         PetGesture gesture;
         PetWalk walk;
@@ -60,7 +59,8 @@ namespace Xiaosiyou {
         Point start;
         bool dragging;
         string lastIdleAction, afterThinking;
-        int dragFrame, gaze = 4;
+        int gaze = 4;
+        readonly Stopwatch dragTime = new Stopwatch();
         readonly Stopwatch patWindow = new Stopwatch();
         DateTime lastPat = DateTime.MinValue;
         double patLastX;
@@ -98,9 +98,8 @@ namespace Xiaosiyou {
             RestorePetPosition();
             Theme.Initialize(Application.Current, local.Ui.ThemeMode);
 
-            // 基础图集只有待机和跑步需要独立计时，其他动作从桌宠动作表读取。
-            timings["idle"] = new[] {880,420,90,80,140,700};
-            timings["running-left"] = timings["running-right"] = Enumerable.Repeat(80,8).ToArray();
+            timings["idle"] = PetGesture.Breath.Delays;
+            timings["小跑"] = PetGesture.Run.Delays;
             timings["jumping"] = PetGesture.Jump.Delays;
             timings["落地"] = PetGesture.Landing.Delays;
             timings["running"] = PetGesture.Thinking.Delays;
@@ -159,6 +158,8 @@ namespace Xiaosiyou {
                         UnregisterHotKey(hwnd, HOTKEY_PREFILL_CLIP);
                     }
                 } catch (Exception) { }
+                timer.Stop();
+                CompositionTarget.Rendering -= MoveFrame;
                 focus.Close();
                 if (bubble != null) bubble.Close();
                 if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
@@ -276,20 +277,23 @@ namespace Xiaosiyou {
                 bubble.Say(PetGesture.Prop.Reply, 2700);
                 e.Handled = true;
             };
+            var pointer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) {
                 Rest();
                 patWindow.Reset();
-                if (travel.IsRunning) Play("idle");
+                if (action != "idle") Play("idle");
                 start = PointToScreen(e.GetPosition(this)); dragging = false; CaptureMouse();
             };
             MouseMove += delegate(object sender, MouseEventArgs e) {
                 if (IsMouseCaptured && e.LeftButton == MouseButtonState.Pressed) {
                     var delta = PointToScreen(e.GetPosition(this)) - start;
                     if (delta.Length > 5) {
-                        dragging = true; dragFrame = 0; ReleaseMouseCapture();
+                        dragging = true; dragTime.Restart(); ReleaseMouseCapture();
+                        pointer.Interval = TimeSpan.FromMilliseconds(33);
                         double fromX = Left, fromY = Top;
                         try { DragMove(); } finally {
-                            dragging = false; Rest(); Display();
+                            dragging = false; dragTime.Reset(); Rest(); Display();
+                            pointer.Interval = TimeSpan.FromMilliseconds(100);
                             focus.OnDragged();
                             local.Ui.HasPetPos = true;
                             local.Ui.PetLeft = Left;
@@ -298,6 +302,7 @@ namespace Xiaosiyou {
                             double moved = Math.Sqrt(Math.Pow(Left - fromX, 2) + Math.Pow(Top - fromY, 2));
                             if (waiting == 0) {
                                 Play("落地");
+                                if (moved >= 100) followLanding = true;
                             }
                             if (moved >= 100 && waiting == 0) {
                                 bool smile = random.Next(10) < 7;
@@ -347,36 +352,16 @@ namespace Xiaosiyou {
                 }
             };
             MouseLeftButtonUp += delegate { ReleaseMouseCapture(); if (!dragging) ShowChat(); };
-            timer.Tick += delegate {
-                frame++;
-                if (frame >= timings[action].Length) {
-                    frame = 0;
-                    if (action == "idle" && !quietMode && !focus.Active &&
-                        idleTime.ElapsedMilliseconds >= idleDelay && !IsMouseOver &&
-                        !IsMouseCaptured && !dragging && !menu.IsOpen && !chat.InUse && !chat.IsBusy && IsVisible) {
-                        string idleAct = ChooseIdleAction();
-                        Play(idleAct, true);
-                        if (!local.Ui.DisableCare && !bubble.IsVisible && idleAct == "吃糕点" && random.Next(4) == 0)
-                            bubble.Say("偷偷吃一口小点心～", 3000);
-                        return;
-                    }
-                    if (action == "running" && waiting == 0 && afterThinking != null) {
-                        string next = afterThinking;
-                        afterThinking = null;
-                        Play(next);
-                        return;
-                    }
-                    if ((action == "running" && waiting==0) || (action != "running" && action != "idle")) { action = "idle"; gesture=null; Rest(); }
-                }
-                Display();
-            };
+            timer.Tick += MoveFrame;
             // 拖动期间仍由窗口消息循环驱动。待机只在鼠标方向改变时切换眼神。
-            var pointer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
             pointer.Tick += delegate {
                 if (!IsVisible) return;
                 if (dragging) {
-                    sprite.Source = gestureFrames[PetGesture.Drag.Frames[dragFrame++ % PetGesture.Drag.Frames.Length]];
-                } else if (action == "idle" && frame != 2 && frame != 3) {
+                    int remaining;
+                    var drag = PetGesture.Drag;
+                    int index = PoseAt(drag.Delays, (int)(dragTime.ElapsedMilliseconds % drag.Delays.Sum()), out remaining);
+                    sprite.Source = MotionFrame(drag, index);
+                } else if (action == "idle" && frame != 23) {
                     Point p = Mouse.GetPosition(this);
                     double dx = p.X-Width*.5, dy = p.Y-Height*.39;
                     int next = 4;
@@ -542,25 +527,14 @@ namespace Xiaosiyou {
         }
 
         void Wear(string key){
-            var sheet = LoadSheet(key+"-motion.png");
-            int columns = sheet.PixelWidth / 192;
-            gestureFrames = new BitmapSource[columns * (sheet.PixelHeight / 208)];
-            for (int i = 0; i < gestureFrames.Length; i++) {
-                var cell = new CroppedBitmap(sheet, new Int32Rect(i % columns * 192, i / columns * 208, 192, 208));
-                cell.Freeze();
-                gestureFrames[i] = cell;
-            }
-            costume = LoadSheet(key+".png");
-            outfit=key;
-
+            var previews = LoadSheet(key+"-preview.png");
+            var costume = LoadSheet(key+".png");
+            outfit = key;
+            clips.Clear();
             var thumbs = new Dictionary<string, ImageSource>();
-            foreach (var g in PetGesture.All) {
-                if (g.PreviewFrame >= 0 && g.PreviewFrame < gestureFrames.Length) {
-                    thumbs[g.Name] = gestureFrames[g.PreviewFrame];
-                }
-            }
-            thumbs["jumping"] = gestureFrames[PetGesture.Jump.PreviewFrame];
-            thumbs["run"] = BaseFrame("running-right", 0);
+            foreach (var g in PetGesture.All) thumbs[g.Name] = Cell(previews, g.PreviewFrame);
+            thumbs["jumping"] = Cell(previews, PetGesture.Jump.PreviewFrame);
+            thumbs["run"] = Cell(previews, PetGesture.Run.PreviewFrame);
 
             Theme.SetGestureThumbnails(thumbs);
             Theme.ApplyOutfit(key, costume);
@@ -571,38 +545,39 @@ namespace Xiaosiyou {
                 image.StreamSource=stream;image.EndInit();image.Freeze();return image;
             }
         }
-        BitmapSource BaseFrame(string name, int index) {
-            // 原装每行 8 格，左右跑各一行。其余服装每行 4 格，左跑用镜像。
-            int columns = costume.PixelWidth / 192;
-            int slot;
-            if (outfit == "original")
-                slot = index + (name == "idle" ? 0 : name == "running-left" ? 16 : 8);
-            else
-                slot = name == "idle" ? (index == 2 || index == 3 ? 1 : 0) : 8 + index;
-            var pose = new CroppedBitmap(costume, new Int32Rect(slot % columns * 192, slot / columns * 208, 192, 208));
-            pose.Freeze();
-            return pose;
+        static BitmapSource Cell(BitmapSource sheet, int index) {
+            int columns = sheet.PixelWidth / 192;
+            var cell = new CroppedBitmap(sheet, new Int32Rect(index % columns * 192, index / columns * 208, 192, 208));
+            cell.Freeze();
+            return cell;
         }
-        void Display() {
-            sprite.RenderTransformOrigin=new Point(.5,.5);
-            sprite.RenderTransform=Transform.Identity;
-            if(gesture!=null){
-                int pose=gesture.Frames[frame];
-                if (walk != null && walk.Direction < 0 && frame != 0 && frame != gesture.Frames.Length - 1)
-                    sprite.RenderTransform = new ScaleTransform(-1, 1);
-                sprite.Source=gestureFrames[pose];
-            } else if (action == "jumping") {
-                sprite.Source = gestureFrames[PetGesture.Jump.Frames[frame]];
-            } else if (action == "running") {
-                sprite.Source = gestureFrames[PetGesture.Thinking.Frames[frame]];
-            } else if (action == "idle" && gaze != 4 && frame != 2 && frame != 3) {
-                sprite.Source = gestureFrames[PetGesture.Gaze.Frames[gaze]];
-            } else {
-                if (outfit != "original" && action == "running-left")
-                    sprite.RenderTransform = new ScaleTransform(-1, 1);
-                sprite.Source = BaseFrame(action, frame);
+
+        BitmapSource MotionFrame(PetGesture clip, int index) {
+            BitmapSource[] frames;
+            if (!clips.TryGetValue(clip, out frames)) {
+                // 保留高频的呼吸和视线，其他动作仅缓存最近播放的一组。
+                if (clip != PetGesture.Breath && clip != PetGesture.Gaze) {
+                    foreach (var key in clips.Keys.ToArray())
+                        if (key != PetGesture.Breath && key != PetGesture.Gaze) clips.Remove(key);
+                }
+                int start = clip.Frames[0];
+                var sheet = LoadSheet(outfit + "-" + start + ".png");
+                frames = clip.Frames.Select(slot => Cell(sheet, slot - start)).ToArray();
+                clips.Add(clip, frames);
             }
-            timer.Interval = TimeSpan.FromMilliseconds(timings[action][frame]);
+            return frames[index];
+        }
+        static readonly ScaleTransform Mirror = new ScaleTransform(-1, 1);
+        void Display() {
+            if (dragging) return;
+            sprite.RenderTransformOrigin = new Point(.5,.5);
+            bool flip = walk != null && walk.Direction < 0 && frame != 0 && frame != gesture.Frames.Length - 1;
+            sprite.RenderTransform = flip ? Mirror : Transform.Identity;
+            if (gesture != null) sprite.Source = MotionFrame(gesture, frame);
+            else if (action == "jumping") sprite.Source = MotionFrame(PetGesture.Jump, frame);
+            else if (action == "running") sprite.Source = MotionFrame(PetGesture.Thinking, frame);
+            else if (gaze != 4 && frame != 23) sprite.Source = MotionFrame(PetGesture.Gaze, gaze);
+            else sprite.Source = MotionFrame(PetGesture.Breath, frame);
         }
         void Rest() {
             idleDelay = random.Next(22000, 46001);
@@ -639,76 +614,6 @@ namespace Xiaosiyou {
                 }
             }
             return PetGesture.Walk.Name;
-        }
-        void Play(string name, bool auto = false) {
-            if(waiting>0 && name!="running")return;
-            timer.Stop();
-            if (travel.IsRunning) {
-                CompositionTarget.Rendering -= MoveFrame; travel.Reset();
-                if (action == "jumping") Top = originY;
-            }
-            walk = null;
-            Rest();
-            automaticMotion = auto || name == "stroll" || name == "hop";
-            if (name == "stroll") name = PetGesture.Walk.Name;
-            else if (name == "hop") name = "jumping";
-            gesture = name == "落地" ? PetGesture.Landing : PetGesture.All.FirstOrDefault(g=>g.Name==name);
-            if (name == "running") afterThinking = null;
-            bool walking=gesture==PetGesture.Walk;
-            action = name; frame = 0;
-            // 原地表演也按实际经过的时间选帧，避免逐帧等待累积延迟。
-            if (gesture != null && !walking) {
-                duration = cycle = timings[action].Sum();
-                Display();
-                travel.Restart();
-                CompositionTarget.Rendering += MoveFrame;
-                return;
-            }
-            if (walking || name == "run" || name == "running-right" || name == "running-left" || name == "jumping") {
-                originX = Left; originY = Top;
-                var bounds = System.Windows.Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle).WorkingArea;
-                var toDip = PresentationSource.FromVisual(this).CompositionTarget.TransformFromDevice;
-                var min = toDip.Transform(new Point(bounds.Left, bounds.Top));
-                var max = toDip.Transform(new Point(bounds.Right, bounds.Bottom));
-                double leftRoom = Math.Max(0, Left - min.X), rightRoom = Math.Max(0, max.X - Width - Left);
-                if (walking) {
-                    walk = PetWalk.Create(outfit, leftRoom, rightRoom, Width / 192, timings[action], random);
-                    if (walk == null) { Play("idle"); return; }
-                    duration = walk.Duration;
-                    Display(); travel.Restart(); CompositionTarget.Rendering += MoveFrame; return;
-                }
-                double stride = (automaticMotion ? random.Next(44, 81) : 240) * petScale;
-                if (name == "run") action = rightRoom >= leftRoom ? "running-right" : "running-left";
-                distance = action == "jumping" ? Math.Min((automaticMotion ? random.Next(18, 31) : 60) * petScale, Math.Max(0, Top - min.Y)) :
-                    action == "running-right" ? Math.Min(stride, rightRoom) : -Math.Min(stride, leftRoom);
-                cycle = timings[action].Sum(); duration = action == "jumping" ? cycle : cycle * 2;
-                Display(); travel.Restart(); CompositionTarget.Rendering += MoveFrame; return;
-            }
-            Display(); timer.Start();
-        }
-        void MoveFrame(object sender, EventArgs args) {
-            if (walk != null) {
-                double time = Math.Min(duration, travel.Elapsed.TotalMilliseconds);
-                int pose;
-                Left = originX + walk.Sample(time, out pose);
-                if (time == duration) { Play("idle"); return; }
-                if (pose != frame) { frame = pose; Display(); }
-                return;
-            }
-            int elapsed = (int)Math.Min(duration, travel.ElapsedMilliseconds);
-            if (action == "jumping") {
-                // 蓄力结束后起跳，在落地帧之前回到原高度。
-                double phase = Math.Max(0, Math.Min(1, (elapsed - 200) / 400.0));
-                Top = originY - distance * 4 * phase * (1 - phase);
-            } else if (gesture == null) {
-                double phase = elapsed / (double)duration;
-                double progress = phase * phase * (3 - 2 * phase);
-                Left = originX + distance * progress;
-            }
-            if (elapsed == duration) { Play("idle"); return; }
-            int position = elapsed % cycle, next = 0;
-            while (position >= timings[action][next]) position -= timings[action][next++];
-            if (next != frame) { frame = next; Display(); }
         }
     }
 }

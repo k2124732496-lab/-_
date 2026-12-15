@@ -1,4 +1,4 @@
-// 按绘制时的脚步轨迹播放慢走，并依据屏幕剩余空间选择完整步态。
+// 按绘制时的脚步轨迹播放慢走与小跑，并依据屏幕剩余空间选择完整步态。
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -43,14 +43,15 @@ namespace Xiaosiyou {
             }
         }
 
-        public static PetWalk Create(string outfit, double leftRoom, double rightRoom, double scale, int[] delays, Random random) {
+        public static PetWalk Create(string outfit, double leftRoom, double rightRoom, double scale, int[] delays, Random random, int direction = 0) {
             Track track = Tracks[outfit];
             double transitions = track.lead[track.lead.Length - 1] + track.tail[track.tail.Length - 1];
             double step = track.cycle[track.cycle.Length - 1];
             double twoCycles = (transitions + 2 * step) * scale;
             double oneCycle = (transitions + step) * scale;
             if (Math.Max(leftRoom, rightRoom) < oneCycle) return null;
-            bool right = Math.Min(leftRoom, rightRoom) >= twoCycles ? random.Next(2) == 0 : rightRoom >= leftRoom;
+            if (direction != 0 && (direction > 0 ? rightRoom : leftRoom) < oneCycle) return null;
+            bool right = direction != 0 ? direction > 0 : Math.Min(leftRoom, rightRoom) >= twoCycles ? random.Next(2) == 0 : rightRoom >= leftRoom;
             int cycles = (right ? rightRoom : leftRoom) >= twoCycles ? 2 : 1;
             return new PetWalk(track, right ? 1 : -1, cycles, scale, delays);
         }

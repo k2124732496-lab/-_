@@ -46,6 +46,14 @@ namespace Xiaosiyou {
         }
 
         static void CheckFocus() {
+            var plan = new FocusConfig { ShortBreak = 3, LongBreak = 12, Goal = "阅读" };
+            for (int i = 1; i <= 9; i++) {
+                var rest = plan.BreakAfter(i);
+                Check(rest.Minutes == (i == 4 || i == 8 ? 12 : 3) && rest.MaxIntervalSec == 0, "休息时长和巡检");
+            }
+            Check(plan.Goal == "阅读" && plan.MaxIntervalSec == 600, "保留循环配置");
+            int remaining;
+            Check(Pet.PoseAt(new[] {30, 30, 120}, 77, out remaining) == 2 && remaining == 103, "跳帧后按时间定位");
             Func<string,FocusVerdict> parse = text=>FocusGuard.BuildVerdict(IntPtr.Zero,"","","",text);
             Check(parse("STATUS: FOCUS").Checked && !parse("STATUS: FOCUS").IsSlacking,"专注");
             Check(parse("STATUS：SLACK\nCOMMENT: 提醒").IsSlacking,"分心");

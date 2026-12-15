@@ -299,24 +299,28 @@ STRETCH = (51, 90, 38, 106, 24)
 SPREAD = (56, 122, 37, 123, 62)
 POSES = {
     "original": {
+        "伸懒腰": (STRETCH,STRETCH),
         "微笑": (None,None), "开心": (STRETCH,STRETCH),
         "被吓一跳": ((34,115,25,133,14),)*2, "生气": (HIP,HIP),
         "害羞": (CHEST,CHEST), "打哈欠": (COVER,None),
         "挥手告别": ("wave",None),
     },
     "white": {
+        "伸懒腰": (CHEST,STRETCH),
         "微笑": (CHEST,None), "开心": ((13,111,27,130),)*2,
         "被吓一跳": (COVER,CHEST), "生气": ((9,129,26,134),(8,120,24,133)),
         "害羞": (CHEEK,CHEEK), "打哈欠": (COVER,CHEST),
         "挥手告别": (CHEST,"wave"),
     },
     "navy": {
+        "伸懒腰": (STRETCH,HIP),
         "微笑": (None,HIP), "开心": ((44,85,37,108),HIP),
         "被吓一跳": (SPREAD,(14,118,29,131)), "生气": ((-3,124,25,130),(-3,135,26,136)),
         "害羞": (HIP,CHEEK), "打哈欠": (STRETCH,COVER),
         "挥手告别": ("wave",HIP),
     },
     "star": {
+        "伸懒腰": (SPREAD,STRETCH),
         "微笑": (CHEEK,SPREAD), "开心": (SPREAD,STRETCH),
         "被吓一跳": ((43,94,32,116,20),)*2, "生气": ((29,109,33,129),)*2,
         "害羞": (COVER,(14,128,26,135)), "打哈欠": (STRETCH,STRETCH),
@@ -397,6 +401,11 @@ def standing_frames(idle, blink, outfit, action, count):
     eyes = (int(style.center)-25,int(style.eye)-10,int(style.center)+26,int(style.eye)+9)
     blinking = resting.copy()
     blinking.paste(blink.crop(eyes),eyes)
+    if action == "呼吸":
+        # 肩颈随呼吸上抬，鞋跟留在基线。眨眼只换眼部区域。
+        return [posture(blinking if i == 23 else idle, style,
+                        -1.8*sin(pi*i/count)**2, .55*sin(2*pi*i/count), 0)
+                for i in range(count)]
     if action == "鞠躬":
         return bow_frames(idle, blinking, outfit, count)
     images = [resting, blinking]
@@ -420,6 +429,11 @@ def standing_frames(idle, blink, outfit, action, count):
         if action=="挥手告别":
             tilt = (4.5 + .8*sin(4*pi*t))*amount*style.wave
             closed = .38<t<.53
+        elif action=="伸懒腰":
+            amount = envelope(t, .38, .65)
+            tilt = -5*amount*style.wave
+            nod = -3*amount
+            closed = .26<t<.71
         elif action=="微笑":
             tilt = -6*sin(pi*t)**2
             closed = .32<t<.74

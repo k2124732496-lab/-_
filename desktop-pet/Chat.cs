@@ -61,6 +61,9 @@ namespace Xiaosiyou {
         public double PetLeft { get; set; }
         public double PetTop { get; set; }
         public double PetScale { get; set; }
+        public int FocusMinutes { get; set; }
+        public int ShortBreak { get; set; }
+        public int LongBreak { get; set; }
         public int SoundMode { get; set; }
         public bool PetQuiet { get; set; }
         public bool DisableCare { get; set; }

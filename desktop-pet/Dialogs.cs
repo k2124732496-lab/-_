@@ -707,7 +707,7 @@ namespace Xiaosiyou {
             dialog.ShowDialog();
         }
 
-        public static FocusConfig StartFocusDialog(Window owner, string lastGoal, int defaultMinutes, bool hasVision, bool hasText) {
+        public static FocusConfig StartFocusDialog(Window owner, string lastGoal, int defaultMinutes, UiState preferences, bool hasVision, bool hasText) {
             var panel = new StackPanel();
             var dialog = Dialog(owner, "开启专注番茄钟", 420, panel);
 
@@ -752,7 +752,16 @@ namespace Xiaosiyou {
             presetRow.Children.Add(minutesBox);
             panel.Children.Add(presetRow);
 
-            panel.Children.Add(FieldLabel("本轮专注目标（选填）"));
+            var breaks = new StackPanel { Orientation = Orientation.Horizontal };
+            var shortBox = new TextBox { Width = 56, Text = (preferences.ShortBreak > 0 ? preferences.ShortBreak : 5).ToString() };
+            var longBox = new TextBox { Width = 56, Text = (preferences.LongBreak > 0 ? preferences.LongBreak : 15).ToString() };
+            breaks.Children.Add(FieldLabel("短休息（分）"));
+            breaks.Children.Add(shortBox);
+            breaks.Children.Add(FieldLabel("   每 4 轮长休息（分）"));
+            breaks.Children.Add(longBox);
+            panel.Children.Add(breaks);
+            panel.Children.Add(MutedLabel("自动循环，直到手动暂停或结束。每轮沿用目标和巡检设置，休息期间不巡检。"));
+            panel.Children.Add(FieldLabel("专注目标（选填）"));
             var goalBox = new TextBox {
                 Text = lastGoal ?? "",
                 Margin = new Thickness(0, 0, 0, 4)
@@ -790,7 +799,7 @@ namespace Xiaosiyou {
             radioRegular.IsEnabled = radioStrict.IsEnabled = hasVision || hasText;
             panel.Children.Add(scope);
             panel.Children.Add(MutedLabel("巡检自动发送目标和所选内容到对应文字或视觉 API。仅倒计时不联网。"));
-            panel.Children.Add(FieldLabel("本轮跳过的前台进程名（逗号分隔，不含 .exe）"));
+            panel.Children.Add(FieldLabel("每轮跳过的前台进程名（逗号分隔，不含 .exe）"));
             var excluded = new TextBox { Text = "KeePass, KeePassXC, 1Password, Bitwarden" };
             panel.Children.Add(excluded);
             var minimize = new CheckBox { Content = "允许连续三次分心后最小化前台窗口", Margin = new Thickness(0,8,0,8) };
@@ -807,6 +816,12 @@ namespace Xiaosiyou {
                 int mins;
                 if (!Int32.TryParse(minutesBox.Text.Trim(), out mins) || mins < 1 || mins > 180) {
                     Alert(dialog, "时长无效", "请输入 1 到 180 之间的整数分钟数。");
+                    return;
+                }
+                int shortMinutes, longMinutes;
+                if (!Int32.TryParse(shortBox.Text, out shortMinutes) || !Int32.TryParse(longBox.Text, out longMinutes)
+                    || shortMinutes < 1 || shortMinutes > 180 || longMinutes < 1 || longMinutes > 180) {
+                    Alert(dialog, "休息时长无效", "请为两种休息输入 1 到 180 之间的整数分钟数。");
                     return;
                 }
                 int minSec = 300;
@@ -827,7 +842,7 @@ namespace Xiaosiyou {
                     FullScreen = scope.SelectedIndex == 2,
                     AllowMinimize = minimize.IsChecked == true,
                     Excluded = (excluded.Text ?? "").Split(new[] { ',', '，', ' ' }, StringSplitOptions.RemoveEmptyEntries),
-                    Minutes = mins,
+                    Minutes = mins, ShortBreak = shortMinutes, LongBreak = longMinutes,
                     Goal = (goalBox.Text ?? "").Trim(),
                     MinIntervalSec = minSec,
                     MaxIntervalSec = maxSec
@@ -849,11 +864,11 @@ namespace Xiaosiyou {
 
         public static bool ConfirmStopFocus(Window owner, string goal, string remainingClock) {
             var panel = new StackPanel();
-            var dialog = Dialog(owner, "小丝侑想拦住你一下", 410, panel);
+            var dialog = Dialog(owner, "结束番茄钟循环", 410, panel);
 
             string summary = String.IsNullOrWhiteSpace(goal)
-                ? "这轮专注还剩 " + remainingClock + " 才结束哦，真的要半途而废吗？"
-                : "「" + goal + "」还剩 " + remainingClock + " 才结束哦，真的要提前放弃吗？";
+                ? "这轮专注还剩 " + remainingClock + " 才结束哦，结束循环将不记录本轮。"
+                : "「" + goal + "」还剩 " + remainingClock + " 才结束哦，结束循环将不记录本轮。";
             panel.Children.Add(new TextBlock {
                 Text = summary,
                 Foreground = Theme.Ink,
@@ -880,7 +895,7 @@ namespace Xiaosiyou {
             Action syncQuitButton = delegate {
                 bool unlocked = cooldown <= 0 || (reasonBox.Text ?? "").Trim().Length >= 4;
                 quitBtn.IsEnabled = unlocked;
-                quitBtn.Content = unlocked ? "确认放弃" : "冷静一下 (" + cooldown + "s)";
+                quitBtn.Content = unlocked ? "结束循环" : "冷静一下 (" + cooldown + "s)";
             };
 
             reasonBox.TextChanged += delegate { syncQuitButton(); };

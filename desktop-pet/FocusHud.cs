@@ -23,17 +23,20 @@ namespace Xiaosiyou {
         readonly Button inspectBtn;
         readonly Button stopBtn;
 
-        public Action OnTogglePause;
+        public Action OnTogglePause, OnSkipBreak;
+        bool canSkip;
         public Action OnManualInspect;
         public Action OnRequestStop;
 
         bool canInspect = true;
         bool isInspecting, suspended;
 
-        public void SetSuspended(bool pauseInspection, bool pauseClock, bool resting) {
-            pauseBtn.Visibility = resting ? Visibility.Collapsed : Visibility.Visible;
+        public void SetSuspended(bool pauseInspection, bool pauseClock, bool skipBreak) {
+            canSkip = skipBreak;
+            inspectBtn.Content = canSkip ? "跳过" : "抽查";
+            inspectBtn.Visibility = canSkip || canInspect ? Visibility.Visible : Visibility.Collapsed;
             suspended = pauseInspection;
-            inspectBtn.IsEnabled = canInspect && !pauseInspection && !pauseClock && !isInspecting;
+            inspectBtn.IsEnabled = !pauseClock && (canSkip || (canInspect && !pauseInspection && !isInspecting));
         }
         bool isAlerting;
         bool isPaused;
@@ -122,7 +125,8 @@ namespace Xiaosiyou {
                 if (OnTogglePause != null) OnTogglePause();
             });
             inspectBtn = MiniButton("抽查", delegate {
-                if (OnManualInspect != null) OnManualInspect();
+                if (canSkip) OnSkipBreak();
+                else if (OnManualInspect != null) OnManualInspect();
             });
             stopBtn = MiniButton("结束", delegate {
                 if (OnRequestStop != null) OnRequestStop();
@@ -209,7 +213,7 @@ namespace Xiaosiyou {
             }
 
             controlsRow.Visibility = Visibility.Collapsed;
-            UpdateState(totalSeconds, totalSeconds, false, 0, false);
+            UpdateState(totalSeconds, totalSeconds, false, false);
 
             if (!IsVisible && anchor.IsVisible) {
                 Opacity = 0;
@@ -223,7 +227,7 @@ namespace Xiaosiyou {
             }
         }
 
-        public void UpdateState(int secondsLeft, int totalSeconds, bool paused, int pauseLeftSec, bool alerting) {
+        public void UpdateState(int secondsLeft, int totalSeconds, bool paused, bool alerting) {
             isPaused = paused;
             isAlerting = alerting;
 
@@ -240,9 +244,7 @@ namespace Xiaosiyou {
                 stateTag.Text = "巡检中";
                 stateTag.Visibility = Visibility.Visible;
             } else if (paused) {
-                int pm = Math.Max(0, pauseLeftSec) / 60;
-                int ps = Math.Max(0, pauseLeftSec) % 60;
-                stateTag.Text = "暂停 " + pm + ":" + ps.ToString("00");
+                stateTag.Text = "已暂停";
                 stateTag.Visibility = Visibility.Visible;
             } else if (suspended) {
                 stateTag.Text = "暂停巡检";

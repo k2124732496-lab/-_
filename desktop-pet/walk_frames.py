@@ -38,7 +38,7 @@ OUTFITS = {
 }
 
 LEAD = 4
-CYCLE = 24
+CYCLE = 32
 TAIL = 4
 GROUND = 198
 INK = "#402a29"
@@ -50,14 +50,14 @@ def smooth(value):
     return value * value * (3 - 2 * value)
 
 
-def foot_at(phase, stride):
+def foot_at(phase, stride, running):
     """支撑阶段鞋底保持在桌面同一位置，摆动阶段平滑越过另一只脚。"""
     phase %= 1
-    stance = 0.60
+    stance = .39 if running else .60
     if phase < stance:
         return stride * (stance / 2 - phase), 0
     swing = (phase - stance) / (1 - stance)
-    return stride * (stance / 2 - phase + smooth(swing)), 11 * math.sin(math.pi * swing) ** 2
+    return stride * (stance / 2 - phase + smooth(swing)), (19 if running else 11) * math.sin(math.pi * swing) ** 2
 
 
 def palette(color, far):
@@ -138,18 +138,21 @@ def sway_clothing(torso, outfit, phase, blend):
     return Image.fromarray(moved, "RGBa").convert("RGBA")
 
 
-def paint_side(layers, outfit, phase, blend):
+def paint_side(layers, outfit, phase, blend, running=False):
     style = OUTFITS[outfit]
     torso, arm = layers
     # 礼裙小步平移，学院装抬膝迈步，斗篷在脚尖蹬地后多弹起一点。
     bounce, knee = {"original":(2,1), "white":(1,.72), "navy":(2,1.35), "star":(4,1.16)}[outfit]
-    bob = round(-bounce * blend * math.sin(2 * math.pi * phase) ** 2)
+    # 小跑在蹬地后腾空，支撑脚落地时身体下沉。
+    if running:
+        bounce += 4
+    bob = -bounce * blend * math.sin(2 * math.pi * (phase - (.19 if running else 0))) ** 2
     canvas = Image.new("RGBA", (192*SUPERSAMPLE, 208*SUPERSAMPLE))
     # 近侧与远侧错半周期；摆臂与对应脚的朝向相反。
-    arm_angle = style.swing * math.cos(2 * math.pi * (phase - .08)) * blend
+    arm_angle = (style.swing + (15 if running else 0)) * math.cos(2 * math.pi * (phase - .08)) * blend
     for far in (True, False):
         offset = .5 if far else 0
-        travel, lift = foot_at(phase + offset, style.step)
+        travel, lift = foot_at(phase + offset, stride(outfit, running), running)
         hip_x, hip_y = style.hip
         rest_x = hip_x + (6 if far else -3)
         foot_x = rest_x + travel * blend
@@ -173,10 +176,10 @@ def paint_side(layers, outfit, phase, blend):
                      fill=palette(SKIN, True), outline=INK, width=2*SUPERSAMPLE)
     torso = sway_clothing(torso, outfit, phase, blend)
     canvas.alpha_composite(torso.resize(canvas.size, Image.Resampling.BICUBIC),
-                           (0, bob*SUPERSAMPLE))
+                           (0, round(bob*SUPERSAMPLE)))
     near = arm.rotate(-arm_angle, Image.Resampling.BICUBIC, center=style.shoulder)
     canvas.alpha_composite(near.resize(canvas.size, Image.Resampling.BICUBIC),
-                           (0, bob*SUPERSAMPLE))
+                           (0, round(bob*SUPERSAMPLE)))
     return canvas.resize((192,208), Image.Resampling.LANCZOS)
 
 
@@ -197,24 +200,25 @@ def turn_head(pose, portrait):
     return Image.frombytes("RGBa", pose.size, pixels.tobytes()).convert("RGBA")
 
 
-def build_walk(side, idle, portrait, outfit):
+def stride(outfit, running):
+    return OUTFITS[outfit].step * (1.8 if running else 1)
+
+
+def build_walk(side, idle, portrait, outfit, running=False):
     layers = torso_and_arm(side, OUTFITS[outfit])
-    distance = OUTFITS[outfit].step
+    distance = stride(outfit, running)
+    count = 20 if running else CYCLE
     # 起步和收步各占约一小步，首尾沿用桌面待机帧。
     start = [idle]
     for index in range(1, LEAD):
-        start.append(paint_side(layers, outfit, 0, smooth(index / LEAD)))
-    cycle = [paint_side(layers, outfit, index / CYCLE, 1) for index in range(CYCLE)]
-    tail = [paint_side(layers, outfit, 0, smooth(1 - i/(TAIL-1))) for i in range(TAIL-1)] + [idle]
+        start.append(paint_side(layers, outfit, 0, smooth(index / LEAD), running))
+    cycle = [paint_side(layers, outfit, index / count, 1, running) for index in range(count)]
+    tail = [paint_side(layers, outfit, 0, smooth(1 - i/(TAIL-1)), running) for i in range(TAIL-1)] + [idle]
     start[1] = turn_head(start[1], portrait)
     tail[-2] = turn_head(tail[-2], portrait)
     root = {
         "lead": [round(distance * .09 * (index / LEAD)**2, 3) for index in range(LEAD+1)],
-        "cycle": [round(distance * index / CYCLE, 3) for index in range(CYCLE+1)],
+        "cycle": [round(distance * index / count, 3) for index in range(count+1)],
         "tail": [round(distance * .09 * (1 - (1-index / TAIL)**2), 3) for index in range(TAIL+1)],
     }
     return start + cycle + tail, root
-
-
-def walk_order(step_cycles):
-    return list(range(LEAD)) + list(range(LEAD, LEAD+CYCLE))*step_cycles + list(range(LEAD+CYCLE, LEAD+CYCLE+TAIL))

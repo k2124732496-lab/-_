@@ -34,9 +34,14 @@ if ($Test) {
 }
 $arguments += "/resource:$PSScriptRoot\gesture-motion.json,gesture-motion.json"
 $arguments += "/resource:$GestureDirectory\walk-motion.json,walk-motion.json"
+$motions = Get-Content -LiteralPath "$PSScriptRoot\gesture-motion.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$clips = @('preview') + @($motions.PSObject.Properties | ForEach-Object { $_.Value.start })
 foreach ($outfit in 'original','white','navy','star') {
     $arguments += "/resource:$PSScriptRoot\$outfit.png,$outfit.png"
-    $arguments += "/resource:$GestureDirectory\$outfit-motion.png,$outfit-motion.png"
+    foreach ($clip in $clips) {
+        $file = "$outfit-$clip.png"
+        $arguments += "/resource:$GestureDirectory\motion\$file,$file"
+    }
 }
 & "$framework\csc.exe" @arguments @sources
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
