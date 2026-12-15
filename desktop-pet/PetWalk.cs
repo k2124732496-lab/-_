@@ -17,6 +17,7 @@ namespace Xiaosiyou {
         readonly List<double> positions = new List<double> { 0 };
         readonly List<int> frames = new List<int>();
         readonly List<int> times = new List<int> { 0 };
+        readonly List<int> boundaries = new List<int>();
         public readonly int Direction;
         public int Duration { get { return times[times.Count - 1]; } }
 
@@ -29,7 +30,11 @@ namespace Xiaosiyou {
         PetWalk(Track track, int direction, int cycles, double scale, int[] delays) {
             Direction = direction;
             Append(track.lead, 0, scale, delays);
-            for (int i = 0; i < cycles; i++) Append(track.cycle, track.lead.Length - 1, scale, delays);
+            boundaries.Add(frames.Count);
+            for (int i = 0; i < cycles; i++) {
+                Append(track.cycle, track.lead.Length - 1, scale, delays);
+                boundaries.Add(frames.Count);
+            }
             Append(track.tail, track.lead.Length + track.cycle.Length - 2, scale, delays);
         }
 
@@ -54,6 +59,27 @@ namespace Xiaosiyou {
             bool right = direction != 0 ? direction > 0 : Math.Min(leftRoom, rightRoom) >= twoCycles ? random.Next(2) == 0 : rightRoom >= leftRoom;
             int cycles = (right ? rightRoom : leftRoom) >= twoCycles ? 2 : 1;
             return new PetWalk(track, right ? 1 : -1, cycles, scale, delays);
+        }
+
+        // 只移除尚未迈出的完整步态，保留正在播放的一步和收步段。
+        public void StopAfterStride(double elapsed) {
+            int tail = boundaries[boundaries.Count - 1];
+            foreach (int cut in boundaries) {
+                if (cut == tail || times[cut] < elapsed) continue;
+                int skip = tail - cut;
+                int time = times[tail] - times[cut];
+                double distance = positions[tail] - positions[cut];
+                frames.RemoveRange(cut, skip);
+                positions.RemoveRange(cut + 1, skip);
+                times.RemoveRange(cut + 1, skip);
+                for (int i = cut + 1; i < times.Count; i++) {
+                    times[i] -= time;
+                    positions[i] -= distance;
+                }
+                boundaries.Clear();
+                boundaries.Add(cut);
+                return;
+            }
         }
 
         public double Sample(double elapsed, out int frame) {

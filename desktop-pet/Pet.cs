@@ -130,7 +130,7 @@ namespace Xiaosiyou {
                     chat.OpenConversation(conv);
                 });
             };
-            chat.Activated += delegate { if (automaticMotion) Play("idle"); };
+            chat.Activated += delegate { Settle(); };
             chat.Deactivated += delegate { Rest(); };
             MouseEnter += delegate {
                 Rest();
@@ -459,7 +459,7 @@ namespace Xiaosiyou {
 
         void ShowChat() {
             if (!IsVisible) Show();
-            if (automaticMotion) Play("idle");
+            Settle();
             if (!chat.IsVisible) { chat.Owner = this; chat.Show(); }
             chat.WindowState = WindowState.Normal; chat.Activate();
         }
@@ -562,7 +562,8 @@ namespace Xiaosiyou {
                 }
                 int start = clip.Frames[0];
                 var sheet = LoadSheet(outfit + "-" + start + ".png");
-                frames = clip.Frames.Select(slot => Cell(sheet, slot - start)).ToArray();
+                int turns = clip == PetGesture.Walk || clip == PetGesture.Run ? 4 : 0;
+                frames = Enumerable.Range(0, clip.Frames.Length + turns).Select(slot => Cell(sheet, slot)).ToArray();
                 clips.Add(clip, frames);
             }
             return frames[index];
@@ -571,9 +572,17 @@ namespace Xiaosiyou {
         void Display() {
             if (dragging) return;
             sprite.RenderTransformOrigin = new Point(.5,.5);
-            bool flip = walk != null && walk.Direction < 0 && frame != 0 && frame != gesture.Frames.Length - 1;
+            int index = frame;
+            bool flip = false;
+            if (walk != null && walk.Direction < 0) {
+                // 左转时只镜像侧身，正面转身帧附在步态图集末尾。
+                int count = gesture.Frames.Length;
+                if (frame == 1 || frame == 2) index = count + frame - 1;
+                else if (frame == count - 3 || frame == count - 2) index = frame + 5;
+                else flip = frame > 2 && frame < count - 3;
+            }
             sprite.RenderTransform = flip ? Mirror : Transform.Identity;
-            if (gesture != null) sprite.Source = MotionFrame(gesture, frame);
+            if (gesture != null) sprite.Source = MotionFrame(gesture, index);
             else if (action == "jumping") sprite.Source = MotionFrame(PetGesture.Jump, frame);
             else if (action == "running") sprite.Source = MotionFrame(PetGesture.Thinking, frame);
             else if (gaze != 4 && frame != 23) sprite.Source = MotionFrame(PetGesture.Gaze, gaze);

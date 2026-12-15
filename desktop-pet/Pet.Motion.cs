@@ -8,6 +8,31 @@ using System.Windows.Media;
 namespace Xiaosiyou {
     partial class Pet {
         bool followLanding;
+        string queuedAction;
+        int releaseOffset;
+
+        void Settle() {
+            if (!automaticMotion || queuedAction != null) return;
+            if (walk != null) QueueAfterStep("idle");
+            else if (gesture != null) ReleaseGesture("idle");
+        }
+
+        void QueueAfterStep(string next) {
+            walk.StopAfterStride(travel.Elapsed.TotalMilliseconds);
+            duration = walk.Duration;
+            queuedAction = next;
+        }
+
+        void ReleaseGesture(string next) {
+            // 坐姿和睡姿跳过中段的停留，保留起身过程。
+            if (action == "坐下" || action == "睡觉") {
+                var delays = timings[action];
+                int rise = delays.TakeWhile(ms => ms == delays[0]).Count();
+                int endPose = Math.Max(frame, delays.Length - 1 - Math.Min(frame, rise));
+                releaseOffset = Math.Max(0, delays.Take(endPose).Sum() - (int)travel.ElapsedMilliseconds);
+            }
+            queuedAction = next;
+        }
 
         bool CanWander() {
             return !quietMode && !focus.Active && !IsMouseOver && !IsMouseCaptured && !dragging &&
@@ -15,6 +40,13 @@ namespace Xiaosiyou {
         }
 
         void FinishMotion() {
+            walk = null;
+            if (queuedAction != null) {
+                string nextAction = queuedAction;
+                queuedAction = null;
+                Play(nextAction == "running" && waiting == 0 ? "idle" : nextAction);
+                return;
+            }
             if (action == "落地" && followLanding && !quietMode) {
                 Play("被吓一跳");
                 return;
@@ -35,6 +67,17 @@ namespace Xiaosiyou {
 
         void Play(string name, bool auto = false) {
             if (waiting > 0 && name != "running") return;
+            if (walk != null && name != "idle" && name != "落地") {
+                QueueAfterStep(name);
+                return;
+            }
+            if (gesture != null && name != "idle" && name != "落地" && travel.ElapsedMilliseconds + releaseOffset < duration &&
+                (action == "坐下" || action == "睡觉" || duration - travel.ElapsedMilliseconds <= 250)) {
+                ReleaseGesture(name);
+                return;
+            }
+            queuedAction = null;
+            releaseOffset = 0;
             timer.Stop();
             CompositionTarget.Rendering -= MoveFrame;
             if (action == "jumping") Top = originY;
@@ -87,7 +130,7 @@ namespace Xiaosiyou {
         }
 
         void MoveFrame(object sender, EventArgs args) {
-            long elapsed = travel.ElapsedMilliseconds;
+            long elapsed = travel.ElapsedMilliseconds + releaseOffset;
             if (walk != null) {
                 int pose;
                 Left = originX + walk.Sample(Math.Min(duration, travel.Elapsed.TotalMilliseconds), out pose);

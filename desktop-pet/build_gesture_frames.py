@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFont
 from gesture_identity import cell
 from companion_frames import jump_frames
 from standing_frames import standing_frames
-from walk_frames import build_walk
+from walk_frames import build_walk, prepare
 
 
 ROOT = Path(__file__).resolve().parent
@@ -48,9 +48,8 @@ def save_preview(output_dir, config, sheets, idle_frames, walks):
             for pose, offsets in zip(entry["frames"]+[None], zip(*paths)):
                 frames = idle_frames if pose is None else [cell(sheet, entry["start"]+pose) for sheet in sheets]
                 add(name, frames, 600 if pose is None else entry["delays"][pose], offsets)
-            if name == "小跑":
-                images[first].save(output_dir/"小跑预览.gif", save_all=True, append_images=images[first+1:],
-                                   duration=durations[first:], loop=0, disposal=2)
+            images[first].save(output_dir/f"{name}预览.gif", save_all=True, append_images=images[first+1:],
+                               duration=durations[first:], loop=0, disposal=2)
             continue
         add("待机", idle_frames, 450)
         for pose, delay in zip(entry["frames"], entry["delays"]):
@@ -69,12 +68,19 @@ def save_clips(output_dir, outfit, config, atlas):
     previews = Image.new("RGBA", (8*CELL_WIDTH, ((len(config)+7)//8)*CELL_HEIGHT))
     for slot, (name, entry) in enumerate(config.items()):
         count = len(entry["frames"])
-        clip = Image.new("RGBA", (8*CELL_WIDTH, ((count+7)//8)*CELL_HEIGHT))
+        moving = name in ("慢走", "小跑")
+        cells = count + 4 if moving else count
+        clip = Image.new("RGBA", (8*CELL_WIDTH, ((cells+7)//8)*CELL_HEIGHT))
         for i in range(count):
             frame = cell(atlas, entry["start"]+i)
             clip.paste(frame, (i%8*CELL_WIDTH, i//8*CELL_HEIGHT))
+        if moving:
+            # 左向动作只另存四张正面转身姿势，侧向步态由播放器镜像。
+            for i, amount in enumerate((.5, 1, .85, .28), count):
+                pose = prepare(cell(clip, 0), name == "小跑", amount, -1)
+                clip.paste(pose, (i%8*CELL_WIDTH, i//8*CELL_HEIGHT))
         clip.save(folder / f"{outfit}-{entry['start']}.png")
-        preview = cell(clip, 4 if name == "慢走" else count//2)
+        preview = cell(clip, 8 if name in ("慢走", "小跑") else count//2)
         previews.paste(preview, (slot%8*CELL_WIDTH, slot//8*CELL_HEIGHT))
     previews.save(folder / f"{outfit}-preview.png")
 

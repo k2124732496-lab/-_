@@ -19,6 +19,8 @@ $arguments += "/r:$framework\Microsoft.VisualBasic.dll"
 $arguments += "/win32icon:$PSScriptRoot\Xiaosiyou.ico"
 $arguments += "/r:$framework\System.Windows.Forms.dll"
 $arguments += "/r:$framework\System.Drawing.dll"
+$arguments += "/resource:$PSScriptRoot\gesture-motion.json,gesture-motion.json"
+$arguments += "/resource:$GestureDirectory\walk-motion.json,walk-motion.json"
 $sources = (Get-ChildItem "$PSScriptRoot\*.cs").FullName
 if ($Test) {
     $binary = Join-Path $PSScriptRoot $OutputName
@@ -32,8 +34,6 @@ if ($Test) {
     }
     return
 }
-$arguments += "/resource:$PSScriptRoot\gesture-motion.json,gesture-motion.json"
-$arguments += "/resource:$GestureDirectory\walk-motion.json,walk-motion.json"
 $motions = Get-Content -LiteralPath "$PSScriptRoot\gesture-motion.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $clips = @('preview') + @($motions.PSObject.Properties | ForEach-Object { $_.Value.start })
 foreach ($outfit in 'original','white','navy','star') {

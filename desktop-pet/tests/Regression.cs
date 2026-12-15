@@ -61,6 +61,27 @@ namespace Xiaosiyou {
                 Check(!parse(value).Checked,"无效判断");
         }
 
+        static void CheckStride() {
+            foreach (string outfit in new[] {"original","white","navy","star"}) {
+                foreach (var motion in new[] { PetGesture.Walk, PetGesture.Run }) {
+                    string track = outfit + (motion == PetGesture.Run ? "-run" : "");
+                    var path = PetWalk.Create(track, 500, 500, 1, motion.Delays, new Random(1), -1);
+                    int frame;
+                    double before = path.Sample(280, out frame);
+                    int full = path.Duration;
+                    path.StopAfterStride(280);
+                    Check(path.Duration < full && path.Sample(280, out frame) == before, "切换动作不跳位");
+                    double last = 0;
+                    for (int ms = 0; ms <= path.Duration; ms += 10) {
+                        double x = path.Sample(ms, out frame);
+                        Check(x <= last && x >= -500 && frame < motion.Frames.Length, "左向位移和帧序");
+                        last = x;
+                    }
+                    Check(frame == motion.Frames.Length - 1, "收步回正");
+                }
+            }
+        }
+
         static void CheckMarkdown() {
             Theme.Initialize(new Application());
             Check(MathText.Symbol("alpha")=="α","希腊字母");
@@ -81,8 +102,8 @@ namespace Xiaosiyou {
             string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try {
-                CheckHistory(); CheckStorage(root); CheckFocus(); CheckMarkdown();
-                Console.WriteLine("History, conversations, focus, Markdown OK");
+                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckMarkdown();
+                Console.WriteLine("History, conversations, focus, stride, Markdown OK");
                 return 0;
             } catch(Exception error) { Console.Error.WriteLine(error); return 1; }
             finally { Directory.Delete(root,true); }

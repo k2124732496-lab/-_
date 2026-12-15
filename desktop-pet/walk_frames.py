@@ -37,9 +37,9 @@ OUTFITS = {
                    (99,155), "#694087", "#563a75"),
 }
 
-LEAD = 4
+LEAD = 8
 CYCLE = 32
-TAIL = 4
+TAIL = 9
 GROUND = 198
 INK = "#402a29"
 SKIN = "#f9ddc8"
@@ -180,7 +180,14 @@ def paint_side(layers, outfit, phase, blend, running=False):
     near = arm.rotate(-arm_angle, Image.Resampling.BICUBIC, center=style.shoulder)
     canvas.alpha_composite(near.resize(canvas.size, Image.Resampling.BICUBIC),
                            (0, round(bob*SUPERSAMPLE)))
-    return canvas.resize((192,208), Image.Resampling.LANCZOS)
+    pose = canvas.resize((192,208), Image.Resampling.LANCZOS)
+    if running:
+        # 脚底保持原位，蹬地时肩部先前倾，发梢与衣领随重心向前。
+        from companion_frames import sample
+        from standing_frames import X, Y
+        lean = (7 + math.sin(4*math.pi*phase))*blend
+        pose = sample(pose, X-lean*np.clip((162-Y)/108, 0, 1), Y)
+    return pose
 
 
 def turn_head(pose, portrait):
@@ -201,24 +208,42 @@ def turn_head(pose, portrait):
 
 
 def stride(outfit, running):
-    return OUTFITS[outfit].step * (1.8 if running else 1)
+    return OUTFITS[outfit].step * (2.05 if running else 1.22)
+
+
+def prepare(idle, running, amount, direction=1):
+    """目光先行，肩膀转向，双脚靠拢。正面不翻转，保留刘海和衣饰朝向。"""
+    from companion_frames import sample
+    from standing_frames import X, Y
+    upper = np.clip((196-Y)/88, 0, 1)
+    face = np.clip(1-((Y-77)/32)**2-((X-96)/47)**2, 0, 1)
+    turn = np.clip((Y-93)/58, 0, 1)
+    shift = amount*direction*upper*(3+6*face)
+    return sample(idle, 96+(X-96)*(1+amount*turn*.38)-shift, Y-amount*upper*(4 if running else 2))
 
 
 def build_walk(side, idle, portrait, outfit, running=False):
     layers = torso_and_arm(side, OUTFITS[outfit])
     distance = stride(outfit, running)
     count = 20 if running else CYCLE
-    # 起步和收步各占约一小步，首尾沿用桌面待机帧。
-    start = [idle]
-    for index in range(1, LEAD):
-        start.append(paint_side(layers, outfit, 0, smooth(index / LEAD), running))
-    cycle = [paint_side(layers, outfit, index / count, 1, running) for index in range(count)]
-    tail = [paint_side(layers, outfit, 0, smooth(1 - i/(TAIL-1)), running) for i in range(TAIL-1)] + [idle]
-    start[1] = turn_head(start[1], portrait)
-    tail[-2] = turn_head(tail[-2], portrait)
+    # 先转头再迈步，回正时脚先停稳。两端的速度在接入循环时等于正常步速。
+    approach = LEAD - 2
+    brake = TAIL - 3
+    lead = [max(0, i-2)**2 / (2*approach*count) for i in range(LEAD+1)]
+    tail = [(brake**2-max(0,brake-i)**2) / (2*brake*count) for i in range(TAIL+1)]
+    frames = [idle, prepare(idle, running, .5), prepare(idle, running, 1)]
+    for i in range(3, LEAD):
+        phase = lead[i] - lead[-1]
+        body = paint_side(layers, outfit, phase, smooth((i-2)/approach), running)
+        frames.append(turn_head(body, portrait) if i <= 4 else body)
+    frames.extend(paint_side(layers, outfit, i/count, 1, running) for i in range(count))
+    for i in range(brake):
+        body = paint_side(layers, outfit, tail[i], smooth(1-i/brake), running)
+        frames.append(turn_head(body, portrait) if i >= brake-2 else body)
+    frames.extend([prepare(idle, running, .85), prepare(idle, running, .28), idle])
     root = {
-        "lead": [round(distance * .09 * (index / LEAD)**2, 3) for index in range(LEAD+1)],
-        "cycle": [round(distance * index / count, 3) for index in range(count+1)],
-        "tail": [round(distance * .09 * (1 - (1-index / TAIL)**2), 3) for index in range(TAIL+1)],
+        "lead": [round(distance*x, 3) for x in lead],
+        "cycle": [round(distance*i/count, 3) for i in range(count+1)],
+        "tail": [round(distance*x, 3) for x in tail],
     }
-    return start + cycle + tail, root
+    return frames, root
