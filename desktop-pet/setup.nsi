@@ -9,7 +9,10 @@ ManifestSupportedOS all
 !define PRODUCT "小丝侑桌面宠物"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\XiaosiyouDesktop"
 Name "${PRODUCT}"
-OutFile "dist\Xiaosiyou-Setup.exe"
+!ifndef RELEASE_DIR
+!define RELEASE_DIR "dist"
+!endif
+OutFile "${RELEASE_DIR}\Xiaosiyou-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\Xiaosiyou"
 InstallDirRegKey HKCU "${ARP}" "InstallLocation"
 SetCompressor /SOLID lzma
@@ -66,7 +69,7 @@ Section "小丝侑"
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "程序正在运行或目录不可写。请从托盘退出小丝侑，确认写入权限后重试。" /SD IDCANCEL IDRETRY checkApp
         Abort
     installApp:
-    File "dist\Xiaosiyou.exe"
+    File "${RELEASE_DIR}\Xiaosiyou.exe"
     ClearErrors
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     IfErrors failed

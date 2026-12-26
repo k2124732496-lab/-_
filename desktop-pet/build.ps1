@@ -21,6 +21,7 @@ $arguments += "/r:$framework\System.Windows.Forms.dll"
 $arguments += "/r:$framework\System.Drawing.dll"
 $arguments += "/resource:$PSScriptRoot\gesture-motion.json,gesture-motion.json"
 $arguments += "/resource:$GestureDirectory\walk-motion.json,walk-motion.json"
+$arguments += "/resource:$PSScriptRoot\AssistantBlank.pptx,assistant.pptx"
 $sources = (Get-ChildItem "$PSScriptRoot\*.cs").FullName
 if ($Test) {
     $binary = Join-Path $PSScriptRoot $OutputName

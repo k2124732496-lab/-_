@@ -15,6 +15,7 @@
 !/decoded/final/spritesheet-extended.png
 /desktop-pet/*
 !/desktop-pet/*.cs
+!/desktop-pet/AssistantBlank.pptx
 !/desktop-pet/*.py
 !/desktop-pet/build.ps1
 !/desktop-pet/README.md

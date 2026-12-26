@@ -432,6 +432,13 @@ namespace Xiaosiyou {
             }
             phrases.Click += delegate { phraseMenu.IsOpen = true; };
             pills.Children.Add(phrases);
+            var assistant = Ui.Button("电脑助手", delegate {
+                AssistantDesk.Open(Window.GetWindow(this), chat, conversation, input.Text);
+            });
+            assistant.Style = Theme.StyleOf("PillButtonStyle");
+            assistant.Padding = new Thickness(9, 4, 9, 4);
+            assistant.ToolTip = "预览任务并授权，查看任务历史";
+            pills.Children.Add(assistant);
 
             var presetRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var presetChev = Theme.Icon("chevron-down", 10, Theme.Muted);

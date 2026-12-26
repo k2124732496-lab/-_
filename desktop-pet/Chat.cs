@@ -213,7 +213,7 @@ namespace Xiaosiyou {
         }
 
         // 专注巡检等轻量单轮请求，不加载对话历史也不写入本地会话。
-        public async Task<string> AskRaw(Endpoint endpoint, string systemPrompt, string userPrompt, byte[] picture, CancellationToken token) {
+        public async Task<string> AskRaw(Endpoint endpoint, string systemPrompt, string userPrompt, byte[] picture, CancellationToken token, int maxTokens = 200) {
             if (endpoint == null) throw new InvalidOperationException("未配置模型端点。");
             Uri address = endpoint.Address();
             string key = endpoint.Key();
@@ -234,7 +234,7 @@ namespace Xiaosiyou {
                 { "model", endpoint.Model },
                 { "messages", messages },
                 { "stream", false },
-                { "max_tokens", 200 },
+                { "max_tokens", maxTokens },
                 { "temperature", 0.3 }
             };
 

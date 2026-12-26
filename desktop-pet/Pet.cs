@@ -160,6 +160,7 @@ namespace Xiaosiyou {
                 } catch (Exception) { }
                 timer.Stop();
                 CompositionTarget.Rendering -= MoveFrame;
+                AssistantDesk.Shutdown();
                 focus.Close();
                 if (bubble != null) bubble.Close();
                 if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }

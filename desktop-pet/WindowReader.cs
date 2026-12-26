@@ -78,7 +78,7 @@ namespace Xiaosiyou {
             Check(target);
             return WindowCapture.OneFrame(target.Handle);
         }
-        internal static async Task<string> Recognize(byte[] png) {
+        internal static async Task<string> Recognize(byte[] png, bool positions=false) {
             var engine = OcrEngine.TryCreateFromLanguage(new Language("zh-Hans")) ?? OcrEngine.TryCreateFromUserProfileLanguages();
             if (engine == null) throw new InvalidOperationException("请在 Windows 语言设置中安装中文或英文的文字识别组件。");
             using (var stream = new InMemoryRandomAccessStream()) {
@@ -95,6 +95,12 @@ namespace Xiaosiyou {
                 using (var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore,
                     transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage)) {
                     var result = await engine.RecognizeAsync(bitmap);
+                    if (positions) {
+                        return String.Join("\n", result.Lines.SelectMany(line=>line.Words).Take(250).Select(word=>{
+                            var box=word.BoundingRect;
+                            return Math.Round((box.X+box.Width/2)/scale)+","+Math.Round((box.Y+box.Height/2)/scale)+" "+word.Text;
+                        }));
+                    }
                     return String.Join("\n", result.Lines.Select(line => line.Text)).Trim();
                 }
             }

@@ -241,7 +241,7 @@ namespace Xiaosiyou {
                 focusSecondsLeft--;
                 if (resting && focusSecondsLeft % 30 == 0 && pet.action == "idle") PlayRestAction();
 
-                if (activeFocus != null && activeFocus.MaxIntervalSec > 0 && !inspectionPaused && !inspectingNow && nextInspectInSec > 0) {
+                if (!AssistantDesk.Busy && activeFocus != null && activeFocus.MaxIntervalSec > 0 && !inspectionPaused && !inspectingNow && nextInspectInSec > 0) {
                     nextInspectInSec--;
                     if (nextInspectInSec <= 0) {
                         RunFocusInspectionAsync(false);
@@ -251,7 +251,7 @@ namespace Xiaosiyou {
             }
 
             async void RunFocusInspectionAsync(bool manual) {
-                if (focusSecondsLeft <= 0 || inspectingNow || focusPaused || inspectionPaused ||
+                if (AssistantDesk.Busy || focusSecondsLeft <= 0 || inspectingNow || focusPaused || inspectionPaused ||
                     activeFocus == null || activeFocus.MaxIntervalSec <= 0) return;
                 // 即使本次超时或中途暂停，也保留下一次调度。
                 ScheduleNextInspection(activeFocus, 180);
@@ -265,7 +265,7 @@ namespace Xiaosiyou {
 
                 try {
                     FocusVerdict verdict = await FocusGuard.InspectAsync(pet.local, cfg, cts.Token);
-                    if (focusSecondsLeft <= 0 || (cts != null && cts.IsCancellationRequested)) return;
+                    if (AssistantDesk.Busy || focusSecondsLeft <= 0 || (cts != null && cts.IsCancellationRequested)) return;
 
                     if (!verdict.Checked) {
                         if (verdict.SkippedSelf) {

@@ -97,13 +97,54 @@ namespace Xiaosiyou {
             Check(price.Text == "单价 $5 和 $8","金额");
         }
 
+        static void CheckAssistant(string root) {
+            var store=new LocalChat(root);
+            string first=DeskJob.Inside(root,"draft.txt"), second=DeskJob.Inside(root,"moved.txt");
+            bool denied=false;
+            try { DeskJob.Inside(root,@"..\external.txt"); } catch(InvalidOperationException) {denied=true;}
+            Check(denied,"目录越界");
+            File.WriteAllText(first,"sample");
+            var record=new DeskRecord{Goal="样例",Folder=root};
+            var job=new DeskJob(store,record,false,false);
+            AssistantDesk.Current=job;
+            var token=System.Threading.CancellationToken.None;
+            Check(job.Files(new DeskStep{tool="list",target=""},token).GetAwaiter().GetResult().Contains("draft.txt"),"列出工作目录");
+            job.Files(new DeskStep{tool="move",target="draft.txt",value="moved.txt"},token).GetAwaiter().GetResult();
+            var item=record.Changes[0];
+            File.WriteAllText(first,"new");
+            try { DeskJob.Undo(item); } catch(InvalidOperationException) {}
+            Check(File.ReadAllText(first)=="new" && File.Exists(second),"撤销冲突");
+            File.Delete(first);
+            DeskJob.Undo(item);
+            Check(File.ReadAllText(first)=="sample" && !File.Exists(second),"撤销原路径");
+            Check(DeskJob.PublicLink("https://example.org/").Host=="example.org","公开链接");
+            denied=false;
+            try {DeskJob.PublicLink("file:///example");} catch(InvalidOperationException){denied=true;}
+            Check(denied,"拒绝非网页协议");
+            foreach(var ext in new[]{"docx","xlsx","pptx"}) {
+                string output=Path.Combine(root,"sample."+ext);
+                OfficeFile.Create(output,"标题\n第一行\t20\n---\n第二页\n---\n第三页",System.Threading.CancellationToken.None);
+                Check(new FileInfo(output).Length>0,"生成 "+ext);
+            }
+            AssistantDesk.WriteRecord(store,record);
+            string commandOutput=TaskProcess.Execute(root,"Write-Output '中文测试'",System.Threading.CancellationToken.None);
+            Check(commandOutput.Contains("中文测试"),"命令中文输出 "+commandOutput);
+            AssistantDesk.UserInput();
+            bool cancelled=false;
+            try { job.Check(System.Threading.CancellationToken.None); } catch(OperationCanceledException) {cancelled=true;}
+            Check(cancelled && job.Paused,"用户接管");
+            job.Paused=false;AssistantDesk.Emergency();
+            Check(job.Ended && AssistantDesk.Stopped,"急停");
+            AssistantDesk.Current=null;
+        }
+
         [STAThread]
         public static int Main() {
             string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try {
-                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckMarkdown();
-                Console.WriteLine("History, conversations, focus, stride, Markdown OK");
+                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckAssistant(root); CheckMarkdown();
+                Console.WriteLine("History, conversations, focus, stride, assistant, Markdown OK");
                 return 0;
             } catch(Exception error) { Console.Error.WriteLine(error); return 1; }
             finally { Directory.Delete(root,true); }
