@@ -26,11 +26,13 @@ namespace Xiaosiyou {
         internal List<Line> Lines = new List<Line>();
         internal Dictionary<int, string> ReasoningByIndex = new Dictionary<int, string>();
         internal Dictionary<int, double> ThinkSecondsByIndex = new Dictionary<int, double>();
+        internal Dictionary<int, WindowReadResult> ExcerptByIndex = new Dictionary<int, WindowReadResult>();
         public override string ToString() { return Path.GetFileNameWithoutExtension(FilePath); }
     }
     class Conversations {
         public readonly List<Conversation> Items = new List<Conversation>();
         public readonly string Folder;
+        public string AttachmentFolder { get { return Path.Combine(Folder, "附件"); } }
         public event Action Changed;
         readonly LocalChat store;
         readonly FileSystemWatcher watcher;
@@ -92,11 +94,41 @@ namespace Xiaosiyou {
             if(matches.Count==0 && !String.IsNullOrWhiteSpace(body))lines.Add(new Line{role="user",content=body.Trim()});
             return lines;
         }
-        public void Append(Conversation c,string role,string text, string reasoning=null, double seconds=0) {
+        public string SaveAttachmentThumbnail(byte[] pngBytes) {
+            if (pngBytes == null || pngBytes.Length == 0) return null;
+            Directory.CreateDirectory(AttachmentFolder);
+            string fileName = "img-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 4) + ".png";
+            string dest = Path.Combine(AttachmentFolder, fileName);
+            try {
+                using (var srcMs = new MemoryStream(pngBytes))
+                using (var img = System.Drawing.Image.FromStream(srcMs)) {
+                    int maxSide = Math.Max(img.Width, img.Height);
+                    double scale = maxSide > 720 ? 720.0 / maxSide : 1.0;
+                    int dstW = Math.Max(1, (int)Math.Round(img.Width * scale));
+                    int dstH = Math.Max(1, (int)Math.Round(img.Height * scale));
+                    using (var bmp = new System.Drawing.Bitmap(dstW, dstH, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                        using (var g = System.Drawing.Graphics.FromImage(bmp)) {
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                            g.DrawImage(img, 0, 0, dstW, dstH);
+                        }
+                        bmp.Save(dest, System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                }
+            } catch (Exception) {
+                File.WriteAllBytes(dest, pngBytes);
+            }
+            return "附件/" + fileName;
+        }
+        public void Append(Conversation c,string role,string text, string reasoning=null, double seconds=0, WindowReadResult excerpt=null) {
             if(c.AutoTitle && role=="user")Rename(c,text);
+            int idx = c.Lines.Count;
             if (!String.IsNullOrWhiteSpace(reasoning)) {
-                c.ReasoningByIndex[c.Lines.Count] = reasoning;
-                c.ThinkSecondsByIndex[c.Lines.Count] = seconds;
+                c.ReasoningByIndex[idx] = reasoning;
+                c.ThinkSecondsByIndex[idx] = seconds;
+            }
+            if (excerpt != null && !String.IsNullOrWhiteSpace(excerpt.Text)) {
+                c.ExcerptByIndex[idx] = excerpt;
             }
             c.Body=c.Body.TrimEnd('\r','\n')+"\n\n"+Section(new Line{role=role,content=text});Write(c);SortItems();Notify();
         }
@@ -141,7 +173,7 @@ namespace Xiaosiyou {
                 if(c.Raw!=raw){
                     if(meta!=null)c.Pinned=meta.Pinned;
                     string body=meta==null?raw:raw.Substring(end+5);
-                    if(c.Body!=body){c.Body=body;c.Revision++;c.ReasoningByIndex.Clear();c.ThinkSecondsByIndex.Clear();}c.Raw=raw;c.Lines=Parse(body);changed=true;
+                    if(c.Body!=body){c.Body=body;c.Revision++;c.ReasoningByIndex.Clear();c.ThinkSecondsByIndex.Clear();c.ExcerptByIndex.Clear();}c.Raw=raw;c.Lines=Parse(body);changed=true;
                     if(c.Lines.Count==0 && c.ToString().StartsWith("新对话"))c.AutoTitle=true;
                 }
                 seen.Add(c);

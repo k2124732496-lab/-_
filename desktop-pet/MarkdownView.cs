@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -9,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
 namespace Xiaosiyou {
@@ -17,6 +19,7 @@ namespace Xiaosiyou {
         static readonly Regex BulletRegex = new Regex(@"^\s*[-*•]\s+(.+)$");
         static readonly Regex OrderedRegex = new Regex(@"^\s*(\d+\.)\s+(.+)$");
         static readonly Regex TableSepRegex = new Regex(@"^\s*\|?[\s:-]+\|[\s|:-]*$");
+        static readonly Regex LocalImageRegex = new Regex(@"^!\[([^\]]*)\]\((附件/[^)\r\n]+)\)$");
         static readonly Regex InlineRegex = new Regex(@"((?<!\\)\$\$[^\r\n]+?\$\$|(?<![\\$])\$(?![\s$])[^$\r\n]+?(?<!\s)\$(?![\d$])|\[[^\]\r\n]+\]\(https?://[^\s\)\r\n]+\)|https?://[^\s<>\)\]\r\n]+|`[^`\r\n]+`|\*\*[^*\r\n]+\*\*|\*[^*\r\n]+\*)");
         static readonly Regex CodeTokenRegex = new Regex(
             @"(?<comment>//[^\r\n]*|/\*[\s\S]*?\*/|#[^\r\n]*)" +
@@ -25,10 +28,53 @@ namespace Xiaosiyou {
             @"|(?<num>\b\d+(?:\.\d+)?\b)");
 
         public static UIElement Render(string markdown, bool isUser) {
+            return Render(markdown, isUser, null, null);
+        }
+
+        public static UIElement RenderStreaming(string partialMarkdown, string mediaBaseDir = null) {
+            string text = (partialMarkdown ?? "").Replace("\r\n", "\n");
+            if (text.Length == 0) return PlainBox("", text);
+            string normalized = NormalizeStreamingMarkdown(text);
+            return Render(normalized, false, null, mediaBaseDir);
+        }
+
+        internal static string NormalizeStreamingMarkdown(string text) {
+            string[] lines = text.Split('\n');
+            bool inFence = false;
+            foreach (string line in lines) {
+                if (line.TrimStart().StartsWith("```", StringComparison.Ordinal)) inFence = !inFence;
+            }
+            if (inFence) return text + "\n```";
+            int lastIdx = lines.Length - 1;
+            string last = lines[lastIdx];
+            int starPairs = Regex.Matches(last, @"\*\*").Count;
+            if (starPairs % 2 == 1) {
+                int openPos = last.LastIndexOf("**", StringComparison.Ordinal);
+                if (openPos >= 0) {
+                    if (openPos == last.Length - 2) last = last.Substring(0, openPos);
+                    else last = last.Substring(0, openPos) + last.Substring(openPos + 2);
+                }
+            }
+            int backticks = 0;
+            for (int k = 0; k < last.Length; k++) if (last[k] == '`') backticks++;
+            if (backticks % 2 == 1) {
+                int openBt = last.LastIndexOf('`');
+                if (openBt >= 0) {
+                    if (openBt == last.Length - 1) last = last.Substring(0, openBt);
+                    else last = last.Substring(0, openBt) + last.Substring(openBt + 1);
+                }
+            }
+            lines[lastIdx] = last;
+            return String.Join("\n", lines);
+        }
+
+        public static UIElement Render(string markdown, bool isUser, string highlight, string mediaBaseDir) {
             string text = (markdown ?? "").Replace("\r\n", "\n").Trim();
             if (text.Length == 0) return PlainBox("", text);
 
-            bool hasMarkdown = text.Contains("$$") || (text.IndexOf('$') >= 0 && InlineRegex.IsMatch(text)) || text.IndexOf("```", StringComparison.Ordinal) >= 0
+            bool hasHighlight = !String.IsNullOrEmpty(highlight) && text.IndexOf(highlight, StringComparison.OrdinalIgnoreCase) >= 0;
+            bool hasLocalImg = text.IndexOf("](附件/", StringComparison.Ordinal) >= 0;
+            bool hasMarkdown = hasHighlight || hasLocalImg || text.Contains("$$") || (text.IndexOf('$') >= 0 && InlineRegex.IsMatch(text)) || text.IndexOf("```", StringComparison.Ordinal) >= 0
                 || text.IndexOf('`') >= 0
                 || text.IndexOf("**", StringComparison.Ordinal) >= 0
                 || text.IndexOf("http://", StringComparison.OrdinalIgnoreCase) >= 0
@@ -38,6 +84,7 @@ namespace Xiaosiyou {
 
             if (!hasMarkdown) return PlainBox(text, text);
 
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
             var stack = new StackPanel();
             string[] lines = text.Split('\n');
             int i = 0;
@@ -57,7 +104,16 @@ namespace Xiaosiyou {
                         i++;
                     }
                     if (i < lines.Length) i++;
-                    AddBlock(stack, CodeBlock(lang, code.ToString()), ref first, 8);
+                    AddBlock(stack, CodeBlock(lang, code.ToString(), highlight), ref first, 8);
+                    continue;
+                }
+
+                var imgMatch = LocalImageRegex.Match(trimmed);
+                if (imgMatch.Success) {
+                    string caption = imgMatch.Groups[1].Value;
+                    string relPath = imgMatch.Groups[2].Value;
+                    AddBlock(stack, ImageCard(caption, relPath, mediaBaseDir), ref first, 8);
+                    i++;
                     continue;
                 }
 
@@ -65,10 +121,10 @@ namespace Xiaosiyou {
                 if (DisplayEnd(lines,i,out last)) {
                     string raw = String.Join("\n",lines,i,last-i+1).Trim();
                     string formula = raw.Substring(2,raw.Length-4).Trim();
-                    var layout = MathText.Layout(formula,17);
+                    var layout = MathText.Layout(formula, 17 * scale);
                     layout.HorizontalAlignment = HorizontalAlignment.Center;
                     var math = new ScrollViewer { Content=layout, HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
-                        VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, MaxWidth=isUser ? 416 : 480 };
+                        VerticalScrollBarVisibility=ScrollBarVisibility.Disabled, MaxWidth=isUser ? 440 : 540 };
                     AttachParagraphMenu(math,raw,text);
                     AddBlock(stack,math,ref first,8);
                     i=last+1;
@@ -89,7 +145,7 @@ namespace Xiaosiyou {
                         quoteLines.Add(body);
                         i++;
                     }
-                    AddBlock(stack, QuoteBlock(String.Join("\n", quoteLines.ToArray()), text, isUser), ref first, 8);
+                    AddBlock(stack, QuoteBlock(String.Join("\n", quoteLines.ToArray()), text, isUser, highlight), ref first, 8);
                     continue;
                 }
 
@@ -101,15 +157,15 @@ namespace Xiaosiyou {
                         tableRows.Add(SplitTableRow(lines[i]));
                         i++;
                     }
-                    AddBlock(stack, TableBlock(tableRows, text), ref first, 8);
+                    AddBlock(stack, TableBlock(tableRows, text, highlight), ref first, 8);
                     continue;
                 }
 
                 var hMatch = HeadingRegex.Match(trimmed);
                 if (hMatch.Success) {
                     int level = hMatch.Groups[1].Value.Length;
-                    double size = level == 1 ? 16.5 : level == 2 ? 15.5 : 14.5;
-                    var tb = RichTextBlock(hMatch.Groups[2].Value.Trim(), text, size, FontWeights.SemiBold);
+                    double size = (level == 1 ? 17.0 : level == 2 ? 16.0 : 15.0) * scale;
+                    var tb = RichTextBlock(hMatch.Groups[2].Value.Trim(), text, size, FontWeights.SemiBold, highlight);
                     AddBlock(stack, tb, ref first, 8);
                     i++;
                     continue;
@@ -121,7 +177,7 @@ namespace Xiaosiyou {
                     while (i < lines.Length) {
                         var bm = BulletRegex.Match(lines[i]);
                         if (!bm.Success) break;
-                        listPanel.Children.Add(ListRow("•", bm.Groups[1].Value, text, true));
+                        listPanel.Children.Add(ListRow("•", bm.Groups[1].Value, text, true, highlight));
                         i++;
                     }
                     AddBlock(stack, listPanel, ref first, 6);
@@ -134,7 +190,7 @@ namespace Xiaosiyou {
                     while (i < lines.Length) {
                         var om = OrderedRegex.Match(lines[i]);
                         if (!om.Success) break;
-                        listPanel.Children.Add(ListRow(om.Groups[1].Value, om.Groups[2].Value, text, false));
+                        listPanel.Children.Add(ListRow(om.Groups[1].Value, om.Groups[2].Value, text, false, highlight));
                         i++;
                     }
                     AddBlock(stack, listPanel, ref first, 6);
@@ -148,6 +204,7 @@ namespace Xiaosiyou {
                     if (DisplayEnd(lines,i,out last) || String.IsNullOrWhiteSpace(cur)
                         || ct.StartsWith("```", StringComparison.Ordinal)
                         || ct.StartsWith(">", StringComparison.Ordinal)
+                        || LocalImageRegex.IsMatch(ct)
                         || (i + 1 < lines.Length && cur.IndexOf('|') >= 0 && TableSepRegex.IsMatch(lines[i + 1]))
                         || HeadingRegex.IsMatch(ct)
                         || BulletRegex.IsMatch(cur)
@@ -155,10 +212,85 @@ namespace Xiaosiyou {
                     para.Add(cur);
                     i++;
                 }
-                AddBlock(stack, RichTextBlock(String.Join("\n", para.ToArray()), text, 14, FontWeights.Normal), ref first, 6);
+                AddBlock(stack, RichTextBlock(String.Join("\n", para.ToArray()), text, 14.5 * scale, FontWeights.Normal, highlight), ref first, 6);
             }
 
             return stack;
+        }
+
+        static FrameworkElement ImageCard(string caption, string relPath, string mediaBaseDir) {
+            string label = String.IsNullOrWhiteSpace(caption) ? "图片附件" : caption.Trim();
+            string fullPath = null;
+            if (!String.IsNullOrEmpty(mediaBaseDir)) {
+                try {
+                    string attRoot = Path.GetFullPath(Path.Combine(mediaBaseDir, "附件")).TrimEnd('\\') + "\\";
+                    string candidate = Path.GetFullPath(Path.Combine(mediaBaseDir, relPath.Replace('/', '\\')));
+                    if (candidate.StartsWith(attRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate)) {
+                        fullPath = candidate;
+                    }
+                } catch (Exception) { fullPath = null; }
+            }
+
+            if (fullPath == null) {
+                var miss = new StackPanel { Orientation = Orientation.Horizontal };
+                var ic = Theme.Icon("camera", 13, Theme.Muted);
+                ic.Margin = new Thickness(0, 0, 6, 0);
+                miss.Children.Add(ic);
+                miss.Children.Add(new TextBlock { Text = label + "（本地缩略图已不存在）", FontSize = 12, Foreground = Theme.Muted });
+                return new Border {
+                    Background = Theme.Paper,
+                    BorderBrush = Theme.Border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 6, 10, 6),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Child = miss
+                };
+            }
+
+            var bmp = new BitmapImage();
+            using (var ms = new MemoryStream(File.ReadAllBytes(fullPath))) {
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+            }
+
+            var card = new Border {
+                Background = Theme.Surface,
+                BorderBrush = Theme.HighContrast ? Theme.BorderStrong : Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                MaxWidth = 260,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                ClipToBounds = true,
+                Cursor = Cursors.Hand,
+                ToolTip = "点击查看大图"
+            };
+            var stack = new StackPanel();
+            var img = new Image { Source = bmp, MaxHeight = 168, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            stack.Children.Add(new Border { Background = Theme.CodeBg, Child = img });
+
+            Brush captionBrush = Theme.HighContrast ? Theme.Ink : Theme.Muted;
+            var footer = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 5, 8, 5) };
+            var cam = Theme.Icon("camera", 12 * Theme.UiScale, captionBrush);
+            cam.Margin = new Thickness(0, 0, 5, 0);
+            footer.Children.Add(cam);
+            footer.Children.Add(new TextBlock {
+                Text = label,
+                FontSize = 11.5 * Theme.UiScale,
+                Foreground = captionBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            stack.Children.Add(footer);
+            card.Child = stack;
+
+            card.MouseLeftButtonUp += delegate {
+                Ui.PreviewImage(Window.GetWindow(card), fullPath, label);
+            };
+            return card;
         }
 
         static bool DisplayEnd(string[] lines, int start, out int end) {
@@ -180,11 +312,12 @@ namespace Xiaosiyou {
         }
 
         static TextBox PlainBox(string text, string fullMessage) {
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
             var box = new TextBox {
                 Text = text,
                 IsReadOnly = true,
                 TextWrapping = TextWrapping.Wrap,
-                FontSize = 14,
+                FontSize = 14.5 * scale,
                 FontFamily = Theme.UiFont,
                 Foreground = Theme.Ink,
                 Style = Theme.StyleOf("BorderlessTextBoxStyle")
@@ -193,7 +326,7 @@ namespace Xiaosiyou {
             return box;
         }
 
-        static FrameworkElement CodeBlock(string lang, string code) {
+        static FrameworkElement CodeBlock(string lang, string code, string highlight) {
             var card = new Border {
                 Background = Theme.CodeBg,
                 BorderBrush = Theme.Border,
@@ -258,9 +391,9 @@ namespace Xiaosiyou {
 
             var para = new Paragraph {
                 Margin = new Thickness(0),
-                LineHeight = 19
+                LineHeight = 19.5 * (Theme.ReadScale > 0 ? Theme.ReadScale : 1.0)
             };
-            AppendHighlightedCode(para.Inlines, code);
+            AppendHighlightedCode(para.Inlines, code, highlight);
 
             var codeBox = new RichTextBox {
                 Document = new FlowDocument(para) { PagePadding = new Thickness(0) },
@@ -268,7 +401,7 @@ namespace Xiaosiyou {
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 FontFamily = Theme.MonoFont,
-                FontSize = 12.5,
+                FontSize = 13 * (Theme.ReadScale > 0 ? Theme.ReadScale : 1.0),
                 Foreground = Theme.Ink,
                 SelectionBrush = Theme.Accent,
                 CaretBrush = Theme.Ink,
@@ -288,7 +421,41 @@ namespace Xiaosiyou {
             return card;
         }
 
-        static void AppendHighlightedCode(InlineCollection inlines, string code) {
+        static void AddHighlightedText(InlineCollection inlines, string text, string highlight, Brush normalFg = null, bool bold = false) {
+            if (String.IsNullOrEmpty(text)) return;
+            if (String.IsNullOrEmpty(highlight)) {
+                var r = new Run(text);
+                if (normalFg != null) r.Foreground = normalFg;
+                if (bold) r.FontWeight = FontWeights.SemiBold;
+                inlines.Add(r);
+                return;
+            }
+            int idx = 0;
+            while (idx < text.Length) {
+                int hit = text.IndexOf(highlight, idx, StringComparison.OrdinalIgnoreCase);
+                if (hit < 0) {
+                    var tail = new Run(text.Substring(idx));
+                    if (normalFg != null) tail.Foreground = normalFg;
+                    if (bold) tail.FontWeight = FontWeights.SemiBold;
+                    inlines.Add(tail);
+                    break;
+                }
+                if (hit > idx) {
+                    var pre = new Run(text.Substring(idx, hit - idx));
+                    if (normalFg != null) pre.Foreground = normalFg;
+                    if (bold) pre.FontWeight = FontWeights.SemiBold;
+                    inlines.Add(pre);
+                }
+                inlines.Add(new Run(text.Substring(hit, highlight.Length)) {
+                    Background = Theme.AccentSoft,
+                    Foreground = Theme.AccentInk,
+                    FontWeight = FontWeights.Bold
+                });
+                idx = hit + highlight.Length;
+            }
+        }
+
+        static void AppendHighlightedCode(InlineCollection inlines, string code, string highlight) {
             if (String.IsNullOrEmpty(code)) return;
             Brush commentBrush = Theme.Solid(Theme.ParseColor(Theme.IsNight ? "#857C74" : "#8A7D75"));
             Brush strBrush = Theme.Solid(Theme.ParseColor(Theme.IsNight ? "#8FCB9E" : "#3E6E4F"));
@@ -298,22 +465,22 @@ namespace Xiaosiyou {
             int pos = 0;
             foreach (Match m in CodeTokenRegex.Matches(code)) {
                 if (m.Index > pos) {
-                    inlines.Add(new Run(code.Substring(pos, m.Index - pos)));
+                    AddHighlightedText(inlines, code.Substring(pos, m.Index - pos), highlight);
                 }
-                var run = new Run(m.Value);
-                if (m.Groups["comment"].Success) run.Foreground = commentBrush;
-                else if (m.Groups["str"].Success) run.Foreground = strBrush;
-                else if (m.Groups["kw"].Success) { run.Foreground = kwBrush; run.FontWeight = FontWeights.SemiBold; }
-                else if (m.Groups["num"].Success) run.Foreground = numBrush;
-                inlines.Add(run);
+                if (m.Groups["comment"].Success) AddHighlightedText(inlines, m.Value, highlight, commentBrush, false);
+                else if (m.Groups["str"].Success) AddHighlightedText(inlines, m.Value, highlight, strBrush, false);
+                else if (m.Groups["kw"].Success) AddHighlightedText(inlines, m.Value, highlight, kwBrush, true);
+                else if (m.Groups["num"].Success) AddHighlightedText(inlines, m.Value, highlight, numBrush, false);
+                else AddHighlightedText(inlines, m.Value, highlight);
                 pos = m.Index + m.Length;
             }
             if (pos < code.Length) {
-                inlines.Add(new Run(code.Substring(pos)));
+                AddHighlightedText(inlines, code.Substring(pos), highlight);
             }
         }
 
-        static FrameworkElement QuoteBlock(string body, string fullMessage, bool isUser) {
+        static FrameworkElement QuoteBlock(string body, string fullMessage, bool isUser, string highlight) {
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
             var border = new Border {
                 Background = isUser ? Theme.Surface : Theme.Paper,
                 BorderBrush = Theme.Accent,
@@ -321,45 +488,46 @@ namespace Xiaosiyou {
                 CornerRadius = new CornerRadius(0, 8, 8, 0),
                 Padding = new Thickness(10, 7, 10, 7)
             };
-            var tb = RichTextBlock(body, fullMessage, 13.5, FontWeights.Normal);
+            var tb = RichTextBlock(body, fullMessage, 14 * scale, FontWeights.Normal, highlight);
             tb.Foreground = Theme.Muted;
             border.Child = tb;
             return border;
         }
 
-        static FrameworkElement ListRow(string marker, string body, string fullMessage, bool bullet) {
+        static FrameworkElement ListRow(string marker, string body, string fullMessage, bool bullet, string highlight) {
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
             var grid = new Grid { Margin = new Thickness(0, 2, 0, 2) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
             var mark = new TextBlock {
                 Text = marker,
-                FontSize = 14,
+                FontSize = 14.5 * scale,
                 FontWeight = bullet ? FontWeights.Bold : FontWeights.SemiBold,
                 Foreground = bullet ? Theme.Accent : Theme.Muted,
                 Margin = new Thickness(2, 0, 7, 0),
                 VerticalAlignment = VerticalAlignment.Top,
-                LineHeight = 22
+                LineHeight = 23 * scale
             };
             Grid.SetColumn(mark, 0);
             grid.Children.Add(mark);
 
-            var tb = RichTextBlock(body, fullMessage, 14, FontWeights.Normal);
+            var tb = RichTextBlock(body, fullMessage, 14.5 * scale, FontWeights.Normal, highlight);
             Grid.SetColumn(tb, 1);
             grid.Children.Add(tb);
             return grid;
         }
 
-        static TextBlock RichTextBlock(string content, string fullMessage, double fontSize, FontWeight weight) {
+        static TextBlock RichTextBlock(string content, string fullMessage, double fontSize, FontWeight weight, string highlight) {
             var tb = new TextBlock {
                 TextWrapping = TextWrapping.Wrap,
                 FontSize = fontSize,
                 FontWeight = weight,
                 FontFamily = Theme.UiFont,
                 Foreground = Theme.Ink,
-                LineHeight = fontSize * 1.55
+                LineHeight = fontSize * 1.62
             };
-            AppendInlines(tb.Inlines, content);
+            AppendInlines(tb.Inlines, content, highlight);
             AttachParagraphMenu(tb, content, fullMessage);
             return tb;
         }
@@ -373,7 +541,8 @@ namespace Xiaosiyou {
             return parts;
         }
 
-        static FrameworkElement TableBlock(List<string[]> rows, string fullMessage) {
+        static FrameworkElement TableBlock(List<string[]> rows, string fullMessage, string highlight) {
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
             int cols = 0;
             foreach (var r in rows) {
                 if (r.Length > cols) cols = r.Length;
@@ -395,7 +564,7 @@ namespace Xiaosiyou {
                         BorderThickness = new Thickness(c == 0 ? 0 : 1, r == 0 ? 0 : 1, 0, 0),
                         Padding = new Thickness(10, 6, 10, 6)
                     };
-                    var tb = RichTextBlock(cellText, fullMessage, 13, header ? FontWeights.SemiBold : FontWeights.Normal);
+                    var tb = RichTextBlock(cellText, fullMessage, 13.5 * scale, header ? FontWeights.SemiBold : FontWeights.Normal, highlight);
                     tb.MaxWidth = 220;
                     cell.Child = tb;
                     Grid.SetRow(cell, r);
@@ -416,20 +585,22 @@ namespace Xiaosiyou {
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 ClipToBounds = true,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 Child = scroller
             };
         }
 
-        static void AppendInlines(InlineCollection inlines, string text) {
+        static void AppendInlines(InlineCollection inlines, string text, string highlight) {
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
             int pos = 0;
             foreach (Match m in InlineRegex.Matches(text)) {
                 if (m.Index > pos) {
-                    inlines.Add(new Run(text.Substring(pos, m.Index - pos)));
+                    AddHighlightedText(inlines, text.Substring(pos, m.Index - pos), highlight);
                 }
                 string token = m.Value;
                 if (token.StartsWith("$")) {
                     int delimiter = token.StartsWith("$$") ? 2 : 1;
-                    var math = MathText.Layout(token.Substring(delimiter,token.Length-2*delimiter),15);
+                    var math = MathText.Layout(token.Substring(delimiter,token.Length-2*delimiter), 15.5 * scale);
                     inlines.Add(new InlineUIContainer(math) { BaselineAlignment=BaselineAlignment.Center });
                 } else if (token.StartsWith("[", StringComparison.Ordinal)) {
                     int mid = token.IndexOf("](", StringComparison.Ordinal);
@@ -438,29 +609,34 @@ namespace Xiaosiyou {
                         string url = token.Substring(mid + 2, token.Length - mid - 3);
                         inlines.Add(CreateLink(label, url));
                     } else {
-                        inlines.Add(new Run(token));
+                        AddHighlightedText(inlines, token, highlight);
                     }
                 } else if (token.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || token.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) {
                     inlines.Add(CreateLink(token, token));
                 } else if (token.StartsWith("`", StringComparison.Ordinal) && token.Length >= 2) {
-                    var codeSpan = new Span(new Run(" " + token.Substring(1, token.Length - 2) + " ")) {
+                    var codeSpan = new Span {
                         FontFamily = Theme.MonoFont,
-                        FontSize = 12.8,
+                        FontSize = 13.0 * scale,
                         Background = Theme.CodeBg,
                         Foreground = Theme.AccentInk
                     };
+                    AddHighlightedText(codeSpan.Inlines, " " + token.Substring(1, token.Length - 2) + " ", highlight);
                     inlines.Add(codeSpan);
                 } else if (token.StartsWith("**", StringComparison.Ordinal) && token.Length >= 4) {
-                    inlines.Add(new Bold(new Run(token.Substring(2, token.Length - 4))));
+                    var boldSpan = new Bold();
+                    AddHighlightedText(boldSpan.Inlines, token.Substring(2, token.Length - 4), highlight);
+                    inlines.Add(boldSpan);
                 } else if (token.StartsWith("*", StringComparison.Ordinal) && token.Length >= 2) {
-                    inlines.Add(new Italic(new Run(token.Substring(1, token.Length - 2))));
+                    var itSpan = new Italic();
+                    AddHighlightedText(itSpan.Inlines, token.Substring(1, token.Length - 2), highlight);
+                    inlines.Add(itSpan);
                 } else {
-                    inlines.Add(new Run(token));
+                    AddHighlightedText(inlines, token, highlight);
                 }
                 pos = m.Index + m.Length;
             }
             if (pos < text.Length) {
-                inlines.Add(new Run(text.Substring(pos)));
+                AddHighlightedText(inlines, text.Substring(pos), highlight);
             }
         }
 

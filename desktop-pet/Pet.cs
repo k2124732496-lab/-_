@@ -97,6 +97,7 @@ namespace Xiaosiyou {
 
             RestorePetPosition();
             Theme.Initialize(Application.Current, local.Ui.ThemeMode);
+            Theme.ApplyReadability(local.Ui.FontScale, local.Ui.HighContrast);
 
             timings["idle"] = PetGesture.Breath.Delays;
             timings["小跑"] = PetGesture.Run.Delays;
@@ -161,6 +162,7 @@ namespace Xiaosiyou {
                 timer.Stop();
                 CompositionTarget.Rendering -= MoveFrame;
                 AssistantDesk.Shutdown();
+                chat.ShutdownClose();
                 focus.Close();
                 if (bubble != null) bubble.Close();
                 if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }
@@ -461,8 +463,9 @@ namespace Xiaosiyou {
         void ShowChat() {
             if (!IsVisible) Show();
             Settle();
-            if (!chat.IsVisible) { chat.Owner = this; chat.Show(); }
-            chat.WindowState = WindowState.Normal; chat.Activate();
+            if (!chat.IsVisible) chat.Show();
+            if (chat.WindowState == WindowState.Minimized) chat.WindowState = WindowState.Normal;
+            chat.Activate();
         }
 
         void ToggleChatWindow() {

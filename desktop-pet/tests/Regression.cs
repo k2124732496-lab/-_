@@ -95,6 +95,21 @@ namespace Xiaosiyou {
             Check(display.DesiredSize.Height>0,"公式布局");
             var price = (TextBox)MarkdownView.Render("单价 $5 和 $8",false);
             Check(price.Text == "单价 $5 和 $8","金额");
+            Check(WindowReader.NormalizeLineBreaks("编号314\r梨") == "编号314\n梨","换行标准化");
+            Check(WindowReader.NormalizeLineBreaks("编号314\r\n梨\r\n").Split('\n').Length == 2,"两行保留");
+            string streamNorm = MarkdownView.NormalizeStreamingMarkdown("正在生成 **步骤一");
+            Check(!streamNorm.Contains("**"),"流式未闭合粗体去星号");
+            string fenceNorm = MarkdownView.NormalizeStreamingMarkdown("```python\nprint(1)");
+            Check(fenceNorm.EndsWith("\n```"),"流式未闭合代码块自动封口");
+            var hl = (StackPanel)MarkdownView.Render("测试 314 命中", false, "314", null);
+            var hlTb = (TextBlock)hl.Children[0];
+            Check(hlTb.Inlines.OfType<Run>().Any(r => r.Text == "314" && r.FontWeight == FontWeights.Bold),"搜索高亮");
+            string expanded, err;
+            Check(ChatWindow.ExpandShortcut("/润色：今天去了超市买东西感觉还行", false, false, false, false, out expanded, out err) && err == null && expanded.Contains("实质性改写润色"),"润色全角冒号展开");
+            Check(ChatWindow.ExpandShortcut("/润色 正式 测试文本", false, false, false, false, out expanded, out err) && err == null && expanded.Contains("专业正式") && expanded.Contains("测试文本"),"润色风格展开");
+            Check(ChatWindow.ExpandShortcut("/润色", false, false, false, false, out expanded, out err) && err != null,"空润色提示");
+            var badImg = (StackPanel)MarkdownView.Render("![越界](附件/../secret.png)", true, null, Path.GetTempPath());
+            Check(((Border)badImg.Children[0]).Child is StackPanel,"阻止附件目录越界");
         }
 
         static void CheckAssistant(string root) {

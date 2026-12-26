@@ -22,6 +22,7 @@ namespace Xiaosiyou {
         readonly Border sidePanel = new Border();
         readonly ListBox list = new ListBox();
         readonly TextBox searchBox = new TextBox();
+        readonly TextBlock searchHint = new TextBlock();
         readonly TextBlock searchEmpty = new TextBlock();
         readonly ContentControl page = new ContentControl();
         readonly TextBlock currentTitle = new TextBlock();
@@ -34,6 +35,10 @@ namespace Xiaosiyou {
         Conversation selected;
         bool refreshing;
         bool sidebarCollapsed;
+        bool shuttingDown;
+        Button pinTopBtn;
+        Button readBtn;
+        TextBlock readBtnLabel;
         const double SidebarWidth = 218;
 
         public event Action<Conversation, string> BackgroundReplyReady;
@@ -51,7 +56,17 @@ namespace Xiaosiyou {
             Height = Math.Min(720, SystemParameters.WorkArea.Height - 20);
             MinHeight = 460;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            Topmost = store.Ui.ChatTopmost;
             RestoreWindowBounds();
+
+            PreviewKeyDown += delegate(object s, KeyEventArgs e) {
+                if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) {
+                    if (sidebarCollapsed) ToggleSidebar();
+                    searchBox.Focus();
+                    searchBox.SelectAll();
+                    e.Handled = true;
+                }
+            };
 
             var shell = Theme.AttachChrome(this, 44, true);
             Content = shell;
@@ -79,21 +94,28 @@ namespace Xiaosiyou {
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(2, 0, 0, 10)
             };
-            var brandBadge = Theme.AvatarBadge(24, Theme.AvatarHead);
+            var brandBadge = Theme.AvatarBadge(30, Theme.AvatarHead);
             brandAvatar = brandBadge.Child as Image;
             brandRow.Children.Add(brandBadge);
-            brandRow.Children.Add(new TextBlock {
+
+            var wordmarkCol = new StackPanel {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(9, 0, 6, 0)
+            };
+            var wordmarkTop = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            wordmarkTop.Children.Add(new TextBlock {
                 Text = "小丝侑",
-                FontSize = 14.5,
+                FontFamily = Theme.SerifFont,
+                FontSize = 16.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 6, 0)
+                VerticalAlignment = VerticalAlignment.Center
             });
 
             var presenceBox = new Grid {
                 Width = 14,
                 Height = 14,
+                Margin = new Thickness(5, 1, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = "桌宠在线陪伴中"
             };
@@ -124,7 +146,17 @@ namespace Xiaosiyou {
                 presenceScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
                 presenceScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             });
-            brandRow.Children.Add(presenceBox);
+            wordmarkTop.Children.Add(presenceBox);
+            wordmarkCol.Children.Add(wordmarkTop);
+            wordmarkCol.Children.Add(new TextBlock {
+                Text = "Desk Companion",
+                FontFamily = Theme.KickerFont,
+                FontStyle = FontStyles.Italic,
+                FontSize = 10.5,
+                Foreground = Theme.Muted,
+                Margin = new Thickness(0, -1, 0, 0)
+            });
+            brandRow.Children.Add(wordmarkCol);
 
             Theme.ChromeInteractive(brandRow);
             sideTop.Children.Add(brandRow);
@@ -155,15 +187,13 @@ namespace Xiaosiyou {
             searchGrid.Children.Add(searchIc);
 
             var searchHost = new Grid();
-            var searchHint = new TextBlock {
-                Text = "搜索对话…",
-                FontSize = 12.5,
-                Foreground = Theme.Muted,
-                VerticalAlignment = VerticalAlignment.Center,
-                IsHitTestVisible = false
-            };
+            searchHint.Text = "搜索对话…";
+            searchHint.FontSize = 12.5 * Theme.UiScale;
+            searchHint.Foreground = Theme.Muted;
+            searchHint.VerticalAlignment = VerticalAlignment.Center;
+            searchHint.IsHitTestVisible = false;
             searchBox.Style = Theme.StyleOf("BorderlessTextBoxStyle");
-            searchBox.FontSize = 12.5;
+            searchBox.FontSize = 12.5 * Theme.UiScale;
             searchBox.VerticalAlignment = VerticalAlignment.Center;
             searchHost.Children.Add(searchHint);
             searchHost.Children.Add(searchBox);
@@ -185,6 +215,9 @@ namespace Xiaosiyou {
                 searchHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
                 clearSearch.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
                 PopulateList();
+                if (selected != null && panels.ContainsKey(selected)) {
+                    panels[selected].ApplySearchQuery((searchBox.Text ?? "").Trim());
+                }
             };
 
             searchWrap.Child = searchGrid;
@@ -269,6 +302,7 @@ namespace Xiaosiyou {
             };
             var focusIcon = Theme.Icon("clock", 12, Theme.Accent);
             focusIcon.Margin = new Thickness(0, 0, 5, 0);
+            focusLabel.FontFamily = Theme.MonoFont;
             focusLabel.FontSize = 11.5;
             focusLabel.FontWeight = FontWeights.Medium;
             focusLabel.Foreground = Theme.Accent;
@@ -286,6 +320,22 @@ namespace Xiaosiyou {
                 if (focusStopAction != null) focusStopAction();
             };
             rightActions.Children.Add(focusChip);
+
+            var readBtn = BuildReadabilityButton(this);
+            readBtn.Margin = new Thickness(0, 0, 2, 0);
+            Theme.ChromeInteractive(readBtn);
+            rightActions.Children.Add(readBtn);
+
+            var guideBtn = Theme.IconBtn("help", "功能使用说明与示例", delegate { Ui.ShowGuide(this); }, false, 28, 13.5);
+            guideBtn.Margin = new Thickness(0, 0, 2, 0);
+            Theme.ChromeInteractive(guideBtn);
+            rightActions.Children.Add(guideBtn);
+
+            pinTopBtn = Theme.IconBtn("pin", "切换聊天窗口置顶（默认不遮挡记事本等程序）", delegate { ToggleTopmost(); }, false, 28, 13);
+            pinTopBtn.Margin = new Thickness(0, 0, 2, 0);
+            SyncPinButton();
+            Theme.ChromeInteractive(pinTopBtn);
+            rightActions.Children.Add(pinTopBtn);
 
             var settingsBtn = BuildSettingsButton(this);
             settingsBtn.Margin = new Thickness(0, 0, 6, 0);
@@ -312,12 +362,13 @@ namespace Xiaosiyou {
             DockPanel.SetDock(toggleSideBtn, Dock.Left);
             leftTop.Children.Add(toggleSideBtn);
 
-            currentTitle.FontSize = 14;
+            currentTitle.FontFamily = Theme.SerifFont;
+            currentTitle.FontSize = 15;
             currentTitle.FontWeight = FontWeights.SemiBold;
             currentTitle.Foreground = Theme.Ink;
             currentTitle.TextTrimming = TextTrimming.CharacterEllipsis;
             currentTitle.VerticalAlignment = VerticalAlignment.Center;
-            currentTitle.Margin = new Thickness(8, 0, 12, 0);
+            currentTitle.Margin = new Thickness(10, 0, 12, 0);
             leftTop.Children.Add(currentTitle);
 
             mainDock.Children.Add(page);
@@ -335,10 +386,90 @@ namespace Xiaosiyou {
             }
 
             Closing += delegate(object s, System.ComponentModel.CancelEventArgs e) {
-                e.Cancel = true;
                 SaveWindowBounds();
-                Hide();
+                if (!shuttingDown) {
+                    e.Cancel = true;
+                    Hide();
+                }
             };
+        }
+
+        public void ShutdownClose() {
+            shuttingDown = true;
+            foreach (var w in detached.Values.ToArray()) {
+                try { w.Close(); } catch (Exception) { }
+            }
+            SaveWindowBounds();
+            Close();
+        }
+
+        void ToggleTopmost() {
+            bool next = !Topmost;
+            Topmost = next;
+            store.Ui.ChatTopmost = next;
+            store.SaveUi();
+            SyncPinButton();
+            foreach (var w in detached.Values) w.Topmost = next;
+        }
+
+        void SyncPinButton() {
+            if (pinTopBtn == null) return;
+            pinTopBtn.Background = Topmost ? Theme.AccentSoft : Brushes.Transparent;
+            pinTopBtn.Content = Theme.Icon("pin", 13, Topmost ? Theme.AccentInk : Theme.Muted);
+            pinTopBtn.ToolTip = Topmost ? "当前已置顶（点击取消置顶）" : "切换聊天窗口置顶（默认不遮挡其他窗口）";
+        }
+
+        Button BuildReadabilityButton(Window owner) {
+            readBtnLabel = new TextBlock {
+                Text = "Aa",
+                FontFamily = Theme.SerifFont,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Ink
+            };
+            readBtn = new Button {
+                Content = readBtnLabel,
+                Style = Theme.StyleOf("GhostButtonStyle"),
+                Padding = new Thickness(7, 4, 7, 4),
+                ToolTip = "调整阅读字号与高对比度"
+            };
+            var btn = readBtn;
+            SyncReadabilityButton();
+            var menu = new ContextMenu();
+            string[] scaleNames = { "字号 · 标准", "字号 · 大号", "字号 · 特大" };
+            var scaleItems = new List<MenuItem>();
+            for (int i = 0; i < 3; i++) {
+                int level = i;
+                var mi = Theme.MenuEntry(scaleNames[i]);
+                mi.IsCheckable = true;
+                mi.Click += delegate {
+                    store.Ui.FontScale = level;
+                    store.SaveUi();
+                    Theme.ApplyReadability(level, store.Ui.HighContrast);
+                };
+                scaleItems.Add(mi);
+                menu.Items.Add(mi);
+            }
+            menu.Items.Add(new Separator());
+            var contrastItem = Theme.MenuEntry("高对比度模式");
+            contrastItem.IsCheckable = true;
+            contrastItem.Click += delegate {
+                store.Ui.HighContrast = !store.Ui.HighContrast;
+                store.SaveUi();
+                Theme.ApplyReadability(store.Ui.FontScale, store.Ui.HighContrast);
+            };
+            menu.Items.Add(contrastItem);
+            menu.Opened += delegate {
+                for (int i = 0; i < scaleItems.Count; i++) scaleItems[i].IsChecked = Theme.FontScaleLevel == i;
+                contrastItem.IsChecked = Theme.HighContrast;
+            };
+            btn.ContextMenu = menu;
+            btn.Click += delegate {
+                menu.PlacementTarget = btn;
+                menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                menu.IsOpen = true;
+            };
+            return btn;
         }
 
         void RestoreWindowBounds() {
@@ -370,12 +501,34 @@ namespace Xiaosiyou {
             store.SaveUi();
         }
 
+        void SyncReadabilityButton() {
+            if (readBtn == null || readBtnLabel == null) return;
+            if (Theme.FontScaleLevel > 0 || Theme.HighContrast) {
+                readBtn.Background = Theme.AccentSoft;
+                readBtnLabel.Foreground = Theme.AccentInk;
+                readBtnLabel.Text = Theme.FontScaleLevel > 0 ? "Aa+" : "Aa";
+                string scaleLabel = Theme.FontScaleLevel == 2 ? "特大字" : (Theme.FontScaleLevel == 1 ? "大号字" : "标准字");
+                string mode = Theme.HighContrast ? (scaleLabel + " · 高对比度") : scaleLabel;
+                readBtn.ToolTip = "阅读设置：" + mode + "（点击调整）";
+            } else {
+                readBtn.Background = Brushes.Transparent;
+                readBtnLabel.Foreground = Theme.Ink;
+                readBtnLabel.Text = "Aa";
+                readBtn.ToolTip = "调整阅读字号与高对比度";
+            }
+        }
+
         void OnThemeChanged() {
             if (!Dispatcher.CheckAccess()) {
                 Dispatcher.BeginInvoke(new Action(OnThemeChanged));
                 return;
             }
             sidePanel.Background = Theme.SidebarGradient();
+            searchBox.FontSize = 12.5 * Theme.UiScale;
+            searchHint.FontSize = 12.5 * Theme.UiScale;
+            SyncPinButton();
+            SyncReadabilityButton();
+            PopulateList();
         }
 
         void OnOutfitChanged() {
@@ -414,6 +567,9 @@ namespace Xiaosiyou {
             });
             AddMenuItem(owner, menu, "查看或删除长期记忆", "list", delegate {
                 Ui.Memories(owner, store);
+            });
+            AddMenuItem(owner, menu, "功能使用说明与示例", "help", delegate {
+                Ui.ShowGuide(owner);
             });
             menu.Items.Add(new Separator());
             var enterToggle = Theme.MenuEntry("按 Enter 直接发送");
@@ -592,16 +748,25 @@ namespace Xiaosiyou {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
+            var titleRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            if (c.Pinned) {
+                var pinIc = Theme.Icon("pin", 11, Theme.AccentInk);
+                pinIc.Margin = new Thickness(0, 0, 5, 0);
+                DockPanel.SetDock(pinIc, Dock.Left);
+                titleRow.Children.Add(pinIc);
+            }
             var title = new TextBlock {
-                Text = (c.Pinned ? "★  " : "") + c.ToString(),
+                Text = c.ToString(),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
-                FontSize = 13
+                FontSize = 13 * Theme.UiScale
             };
-            Grid.SetColumn(title, 0);
-            Grid.SetRow(title, 0);
-            grid.Children.Add(title);
+            titleRow.Children.Add(title);
+            Grid.SetColumn(titleRow, 0);
+            Grid.SetRow(titleRow, 0);
+            grid.Children.Add(titleRow);
 
             var metaRow = new StackPanel {
                 Orientation = Orientation.Horizontal,
@@ -622,14 +787,24 @@ namespace Xiaosiyou {
             string metaSummary = FormatRelativeTime(c.UpdatedUtc) + " · " + (turns > 0 ? turns + " 轮" : "新对话");
             metaRow.Children.Add(new TextBlock {
                 Text = metaSummary,
-                FontSize = 10.5,
-                Foreground = Theme.Muted,
+                FontSize = 11 * Theme.UiScale,
+                Foreground = Theme.HighContrast ? Theme.Ink : Theme.Muted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             });
             Grid.SetColumn(metaRow, 0);
             Grid.SetRow(metaRow, 1);
             grid.Children.Add(metaRow);
+
+            string curQuery = (searchBox.Text ?? "").Trim();
+            if (curQuery.Length > 0) {
+                var snippet = BuildSearchSnippet(c.Body, curQuery);
+                if (snippet != null) {
+                    Grid.SetColumn(snippet, 0);
+                    Grid.SetRow(snippet, 2);
+                    grid.Children.Add(snippet);
+                }
+            }
 
             var hoverActions = new StackPanel {
                 Orientation = Orientation.Horizontal,
@@ -649,7 +824,7 @@ namespace Xiaosiyou {
             hoverActions.Children.Add(delBtn);
             Grid.SetColumn(hoverActions, 1);
             Grid.SetRow(hoverActions, 0);
-            Grid.SetRowSpan(hoverActions, 2);
+            Grid.SetRowSpan(hoverActions, 3);
             grid.Children.Add(hoverActions);
 
             item.MouseEnter += delegate { hoverActions.Visibility = Visibility.Visible; };
@@ -666,7 +841,7 @@ namespace Xiaosiyou {
             ren.Click += delegate { Rename(c); };
             var del = Theme.MenuEntry("删除对话", "trash", true);
             del.Click += delegate { Delete(c); };
-            var pin = Theme.MenuEntry(c.Pinned ? "取消置顶" : "置顶对话", "sparkle");
+            var pin = Theme.MenuEntry(c.Pinned ? "取消置顶" : "置顶对话", "pin");
             pin.Click += delegate {
                 try { files.TogglePin(c); }
                 catch (Exception ex) { Ui.Alert(this, "置顶失败", ex.Message); }
@@ -680,6 +855,35 @@ namespace Xiaosiyou {
 
             item.Content = grid;
             return item;
+        }
+
+        static TextBlock BuildSearchSnippet(string body, string query) {
+            if (String.IsNullOrEmpty(body) || String.IsNullOrEmpty(query)) return null;
+            string clean = Regex.Replace(body, @"(?m)^## (你|小丝侑)\r?$", " ");
+            clean = Regex.Replace(clean, @"!\[[^\]]*\]\(附件/[^)]+\)", "[图片]");
+            clean = Regex.Replace(clean, @"\s+", " ").Trim();
+            int idx = clean.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0) return null;
+            int start = Math.Max(0, idx - 12);
+            int end = Math.Min(clean.Length, idx + query.Length + 20);
+            string pre = (start > 0 ? "…" : "") + clean.Substring(start, idx - start);
+            string hit = clean.Substring(idx, query.Length);
+            string post = clean.Substring(idx + query.Length, end - (idx + query.Length)) + (end < clean.Length ? "…" : "");
+
+            var tb = new TextBlock {
+                FontSize = 11.5 * Theme.UiScale,
+                Foreground = Theme.HighContrast ? Theme.Ink : Theme.Muted,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 3, 0, 0)
+            };
+            if (pre.Length > 0) tb.Inlines.Add(new System.Windows.Documents.Run(pre));
+            tb.Inlines.Add(new System.Windows.Documents.Run(hit) {
+                Background = Theme.AccentSoft,
+                Foreground = Theme.AccentInk,
+                FontWeight = FontWeights.SemiBold
+            });
+            if (post.Length > 0) tb.Inlines.Add(new System.Windows.Documents.Run(post));
+            return tb;
         }
 
         static string FormatRelativeTime(DateTime utc) {
@@ -761,6 +965,10 @@ namespace Xiaosiyou {
             }
             refreshing = false;
             Display();
+            if (c != null) {
+                string q = (searchBox.Text ?? "").Trim();
+                Panel(c).ApplySearchQuery(q);
+            }
             if (detached.ContainsKey(c)) detached[c].Activate();
         }
 
@@ -777,7 +985,7 @@ namespace Xiaosiyou {
                 MinWidth = 400,
                 Height = Height,
                 MinHeight = 440,
-                Owner = this.Owner,
+                Topmost = store.Ui.ChatTopmost,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen
             };
             var shell = Theme.AttachChrome(w, 42, true);
@@ -814,6 +1022,17 @@ namespace Xiaosiyou {
             Theme.ChromeInteractive(dockBackBtn);
             right.Children.Add(dockBackBtn);
 
+            var pinWinBtn = Theme.IconBtn("pin", "切换独立窗口置顶", null, false, 28, 12);
+            pinWinBtn.Background = w.Topmost ? Theme.AccentSoft : Brushes.Transparent;
+            pinWinBtn.Content = Theme.Icon("pin", 12, w.Topmost ? Theme.AccentInk : Theme.Muted);
+            pinWinBtn.Click += delegate {
+                w.Topmost = !w.Topmost;
+                pinWinBtn.Background = w.Topmost ? Theme.AccentSoft : Brushes.Transparent;
+                pinWinBtn.Content = Theme.Icon("pin", 12, w.Topmost ? Theme.AccentInk : Theme.Muted);
+            };
+            Theme.ChromeInteractive(pinWinBtn);
+            right.Children.Add(pinWinBtn);
+
             var settingsBtn = BuildSettingsButton(w);
             settingsBtn.Margin = new Thickness(0, 0, 4, 0);
             Theme.ChromeInteractive(settingsBtn);
@@ -827,8 +1046,9 @@ namespace Xiaosiyou {
             right.Children.Add(closeBtn);
 
             var titleTb = new TextBlock {
-                Text = (c.Pinned ? "★  " : "") + c.ToString(),
-                FontSize = 14,
+                Text = c.ToString(),
+                FontFamily = Theme.SerifFont,
+                FontSize = 14.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
                 TextTrimming = TextTrimming.CharacterEllipsis,

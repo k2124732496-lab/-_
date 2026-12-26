@@ -304,6 +304,7 @@ namespace Xiaosiyou {
         <Setter Property=""Padding"" Value=""10,7""/>
         <Setter Property=""FontSize"" Value=""13.5""/>
         <Setter Property=""SelectionBrush"" Value=""{DynamicResource AccentBrush}""/>
+        <Setter Property=""SelectionOpacity"" Value=""0.28""/>
         <Setter Property=""CaretBrush"" Value=""{DynamicResource InkBrush}""/>
         <Setter Property=""Template"">
             <Setter.Value>
@@ -330,6 +331,7 @@ namespace Xiaosiyou {
         <Setter Property=""BorderThickness"" Value=""0""/>
         <Setter Property=""Padding"" Value=""0""/>
         <Setter Property=""SelectionBrush"" Value=""{DynamicResource AccentBrush}""/>
+        <Setter Property=""SelectionOpacity"" Value=""0.28""/>
         <Setter Property=""CaretBrush"" Value=""{DynamicResource InkBrush}""/>
         <Setter Property=""Template"">
             <Setter.Value>
@@ -348,6 +350,7 @@ namespace Xiaosiyou {
         <Setter Property=""Padding"" Value=""10,7""/>
         <Setter Property=""FontSize"" Value=""13.5""/>
         <Setter Property=""SelectionBrush"" Value=""{DynamicResource AccentBrush}""/>
+        <Setter Property=""SelectionOpacity"" Value=""0.28""/>
         <Setter Property=""CaretBrush"" Value=""{DynamicResource InkBrush}""/>
         <Setter Property=""Template"">
             <Setter.Value>
@@ -445,20 +448,24 @@ namespace Xiaosiyou {
     <Style x:Key=""SidebarListBoxItemStyle"" TargetType=""ListBoxItem"">
         <Setter Property=""Background"" Value=""Transparent""/>
         <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
-        <Setter Property=""Padding"" Value=""10,7""/>
-        <Setter Property=""Margin"" Value=""8,1,8,1""/>
+        <Setter Property=""Padding"" Value=""10,8""/>
+        <Setter Property=""Margin"" Value=""8,1.5,8,1.5""/>
         <Setter Property=""Cursor"" Value=""Hand""/>
         <Setter Property=""FocusVisualStyle"" Value=""{StaticResource RoundedFocusVisual}""/>
         <Setter Property=""Template"">
             <Setter.Value>
                 <ControlTemplate TargetType=""ListBoxItem"">
-                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""8"" Padding=""{TemplateBinding Padding}"" SnapsToDevicePixels=""True"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" BorderBrush=""Transparent"" BorderThickness=""1"" CornerRadius=""9"" Padding=""{TemplateBinding Padding}"" SnapsToDevicePixels=""True"">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width=""Auto""/>
                                 <ColumnDefinition Width=""*""/>
                             </Grid.ColumnDefinitions>
-                            <Border x:Name=""bar"" Width=""3"" Height=""14"" CornerRadius=""1.5"" Background=""{DynamicResource AccentBrush}"" Margin=""0,0,7,0"" Visibility=""Collapsed"" VerticalAlignment=""Center""/>
+                            <Border x:Name=""bar"" Width=""3"" Height=""18"" CornerRadius=""1.5"" Background=""{DynamicResource AccentBrush}"" Margin=""0,0,8,0"" Opacity=""0"" RenderTransformOrigin=""0.5,0.5"" VerticalAlignment=""Center"">
+                                <Border.RenderTransform>
+                                    <ScaleTransform x:Name=""barSc"" ScaleY=""0.35""/>
+                                </Border.RenderTransform>
+                            </Border>
                             <ContentPresenter Grid.Column=""1"" VerticalAlignment=""Center""/>
                         </Grid>
                     </Border>
@@ -468,9 +475,29 @@ namespace Xiaosiyou {
                         </Trigger>
                         <Trigger Property=""IsSelected"" Value=""True"">
                             <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentSoftBrush}""/>
-                            <Setter TargetName=""bar"" Property=""Visibility"" Value=""Visible""/>
+                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""{DynamicResource AccentSoftBorderBrush}""/>
                             <Setter Property=""Foreground"" Value=""{DynamicResource AccentInkBrush}""/>
                             <Setter Property=""FontWeight"" Value=""SemiBold""/>
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName=""bar"" Storyboard.TargetProperty=""Opacity"" To=""1"" Duration=""0:0:0.18""/>
+                                        <DoubleAnimation Storyboard.TargetName=""barSc"" Storyboard.TargetProperty=""ScaleY"" To=""1"" Duration=""0:0:0.24"">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode=""EaseOut""/>
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetName=""bar"" Storyboard.TargetProperty=""Opacity"" To=""0"" Duration=""0:0:0.12""/>
+                                        <DoubleAnimation Storyboard.TargetName=""barSc"" Storyboard.TargetProperty=""ScaleY"" To=""0.35"" Duration=""0:0:0.12""/>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -680,6 +707,162 @@ namespace Xiaosiyou {
             </Setter.Value>
         </Setter>
     </Style>
+    <Style TargetType=""CheckBox"">
+        <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+        <Setter Property=""FontSize"" Value=""13""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""FocusVisualStyle"" Value=""{StaticResource RoundedFocusVisual}""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""CheckBox"">
+                    <StackPanel Orientation=""Horizontal"" Background=""Transparent"" VerticalAlignment=""Center"">
+                        <Border x:Name=""box"" Width=""15"" Height=""15"" CornerRadius=""4"" BorderBrush=""{DynamicResource BorderStrongBrush}"" BorderThickness=""1.5"" Background=""{DynamicResource SurfaceBrush}"" Margin=""0,0,8,0"" VerticalAlignment=""Center"">
+                            <Path x:Name=""check"" Data=""M3,7.5 L6.2,10.7 L12,4.3"" Stroke=""#FFFFFF"" StrokeThickness=""1.8"" StrokeStartLineCap=""Round"" StrokeEndLineCap=""Round"" StrokeLineJoin=""Round"" Opacity=""0"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                        </Border>
+                        <ContentPresenter VerticalAlignment=""Center"" RecognizesAccessKey=""True""/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""box"" Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
+                        </Trigger>
+                        <Trigger Property=""IsChecked"" Value=""True"">
+                            <Setter TargetName=""box"" Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
+                            <Setter TargetName=""box"" Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
+                            <Setter TargetName=""check"" Property=""Opacity"" Value=""1""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter Property=""Opacity"" Value=""0.45""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType=""RadioButton"">
+        <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+        <Setter Property=""FontSize"" Value=""13""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""FocusVisualStyle"" Value=""{StaticResource RoundedFocusVisual}""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""RadioButton"">
+                    <StackPanel Orientation=""Horizontal"" Background=""Transparent"" VerticalAlignment=""Center"">
+                        <Grid Width=""15"" Height=""15"" Margin=""0,0,8,0"" VerticalAlignment=""Center"">
+                            <Ellipse x:Name=""outer"" Stroke=""{DynamicResource BorderStrongBrush}"" StrokeThickness=""1.5"" Fill=""{DynamicResource SurfaceBrush}""/>
+                            <Ellipse x:Name=""inner"" Width=""7"" Height=""7"" Fill=""{DynamicResource AccentBrush}"" Opacity=""0"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                        </Grid>
+                        <ContentPresenter VerticalAlignment=""Center"" RecognizesAccessKey=""True""/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""outer"" Property=""Stroke"" Value=""{DynamicResource AccentBrush}""/>
+                        </Trigger>
+                        <Trigger Property=""IsChecked"" Value=""True"">
+                            <Setter TargetName=""outer"" Property=""Stroke"" Value=""{DynamicResource AccentBrush}""/>
+                            <Setter TargetName=""inner"" Property=""Opacity"" Value=""1""/>
+                            <Setter Property=""FontWeight"" Value=""Medium""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter Property=""Opacity"" Value=""0.45""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType=""ComboBoxItem"">
+        <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Padding"" Value=""10,7""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""ComboBoxItem"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""6"" Padding=""{TemplateBinding Padding}"" Margin=""2,1"">
+                        <ContentPresenter VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsHighlighted"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentSoftBrush}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource AccentInkBrush}""/>
+                        </Trigger>
+                        <Trigger Property=""IsSelected"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentSoftBrush}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource AccentInkBrush}""/>
+                            <Setter Property=""FontWeight"" Value=""SemiBold""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter Property=""Opacity"" Value=""0.4""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType=""ComboBox"">
+        <Setter Property=""Foreground"" Value=""{DynamicResource InkBrush}""/>
+        <Setter Property=""Background"" Value=""{DynamicResource SurfaceBrush}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource BorderBrush}""/>
+        <Setter Property=""BorderThickness"" Value=""1""/>
+        <Setter Property=""Padding"" Value=""10,7""/>
+        <Setter Property=""FontSize"" Value=""13""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""ComboBox"">
+                    <Grid>
+                        <ToggleButton x:Name=""Toggle"" Focusable=""False"" ClickMode=""Press"" IsChecked=""{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType=""ToggleButton"">
+                                    <Border x:Name=""bd"" Background=""{DynamicResource SurfaceBrush}"" BorderBrush=""{DynamicResource BorderBrush}"" BorderThickness=""1"" CornerRadius=""8"" Padding=""10,7"">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width=""*""/>
+                                                <ColumnDefinition Width=""Auto""/>
+                                            </Grid.ColumnDefinitions>
+                                            <Path Grid.Column=""1"" Data=""M5,7.5 L10,12.5 L15,7.5"" Stroke=""{DynamicResource MutedBrush}"" StrokeThickness=""1.5"" StrokeStartLineCap=""Round"" StrokeEndLineCap=""Round"" Width=""11"" Height=""11"" Stretch=""Uniform"" VerticalAlignment=""Center"" Margin=""8,0,0,0""/>
+                                        </Grid>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""{DynamicResource BorderStrongBrush}""/>
+                                        </Trigger>
+                                        <Trigger Property=""IsChecked"" Value=""True"">
+                                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name=""ContentSite"" IsHitTestVisible=""False"" Content=""{TemplateBinding SelectionBoxItem}"" ContentTemplate=""{TemplateBinding SelectionBoxItemTemplate}"" Margin=""11,7,30,7"" VerticalAlignment=""Center"" HorizontalAlignment=""Left""/>
+                        <Popup x:Name=""Popup"" Placement=""Bottom"" IsOpen=""{TemplateBinding IsDropDownOpen}"" AllowsTransparency=""True"" Focusable=""False"" PopupAnimation=""Fade"">
+                            <Grid MinWidth=""{TemplateBinding ActualWidth}"" Margin=""0,4,0,8"">
+                                <Border Background=""{DynamicResource MenuBrush}"" BorderBrush=""{DynamicResource MenuBorderBrush}"" BorderThickness=""1"" CornerRadius=""10"">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius=""16"" ShadowDepth=""4"" Opacity=""0.18"" Color=""#1E1612""/>
+                                    </Border.Effect>
+                                </Border>
+                                <Border Background=""{DynamicResource MenuBrush}"" BorderBrush=""{DynamicResource MenuBorderBrush}"" BorderThickness=""1"" CornerRadius=""10"" Padding=""4"">
+                                    <ScrollViewer MaxHeight=""240"" SnapsToDevicePixels=""True"">
+                                        <StackPanel IsItemsHost=""True"" KeyboardNavigation.DirectionalNavigation=""Contained""/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Grid>
+                        </Popup>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter Property=""Opacity"" Value=""0.45""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
 </ResourceDictionary>";
     }
 }

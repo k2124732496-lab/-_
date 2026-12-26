@@ -19,7 +19,9 @@ namespace Xiaosiyou {
             {"sum","∑"},{"int","∫"},{"prod","∏"},{"partial","∂"},{"infty","∞"},{"nabla","∇"},
             {"to","→"},{"Rightarrow","⇒"},{"cdot","·"},{"times","×"},{"pm","±"},{"div","÷"},
             {"le","≤"},{"ge","≥"},{"leq","≤"},{"geq","≥"},{"neq","≠"},{"approx","≈"},{"in","∈"},
-            {"sin","sin"},{"cos","cos"},{"tan","tan"},{"lim","lim"},{"log","log"},{"ln","ln"},
+            {"sin","sin"},{"cos","cos"},{"tan","tan"},{"cot","cot"},{"sec","sec"},{"csc","csc"},
+            {"det","det"},{"dim","dim"},{"tr","tr"},{"rank","rank"},{"arg","arg"},{"exp","exp"},
+            {"min","min"},{"max","max"},{"lim","lim"},{"log","log"},{"ln","ln"},
             {"left",""},{"right",""},{"quad","　"},{"ldots","…"},{"cdots","⋯"}
         };
         static readonly Regex Token = new Regex(@"\\[a-zA-Z]+|\\.|[_^]|[^\\_^]+|\\");

@@ -45,7 +45,7 @@ namespace Xiaosiyou {
             Grid.SetColumn(badge, 0);
             row.Children.Add(badge);
 
-            var cardStack = new StackPanel { MaxWidth = 520 };
+            var cardStack = new StackPanel { MaxWidth = 580 };
 
             streamReasonBox = new Border {
                 Background = Theme.Paper,
@@ -53,35 +53,50 @@ namespace Xiaosiyou {
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(10, 6, 10, 6),
-                Margin = new Thickness(0, 0, 0, 8),
+                Margin = new Thickness(0, 0, 0, 9),
                 Visibility = Visibility.Collapsed
             };
             var reasonStack = new StackPanel();
             streamReasonExpanded = false;
-            streamReasonHeader = new TextBlock {
-                Text = "思考过程 ▸",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Muted,
-                Cursor = Cursors.Hand
+            streamReasonRotate = new RotateTransform(0);
+            var reasonChev = Theme.Icon("chevron-right", 11, Theme.Muted);
+            reasonChev.Margin = new Thickness(0, 0, 6, 0);
+            reasonChev.RenderTransformOrigin = new Point(0.5, 0.5);
+            reasonChev.RenderTransform = streamReasonRotate;
+            streamReasonHeader = new StackPanel {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Background = Brushes.Transparent
             };
+            streamReasonHeader.Children.Add(reasonChev);
+            streamReasonHeader.Children.Add(new TextBlock {
+                Text = "思考过程",
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = Theme.Muted,
+                VerticalAlignment = VerticalAlignment.Center
+            });
             streamReasonText = new TextBlock {
-                FontSize = 12.5,
+                FontSize = 12.5 * Theme.ReadScale,
                 Foreground = Theme.Muted,
                 TextWrapping = TextWrapping.Wrap,
-                LineHeight = 19,
-                Margin = new Thickness(0, 5, 0, 0)
+                LineHeight = 19 * Theme.ReadScale,
+                Margin = new Thickness(0, 6, 0, 0)
             };
             var reasonScroll = new ScrollViewer {
                 Content = streamReasonText,
-                MaxHeight = 140,
+                MaxHeight = 160,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 Visibility = Visibility.Collapsed
             };
             streamReasonHeader.MouseLeftButtonDown += delegate {
                 streamReasonExpanded = !streamReasonExpanded;
-                streamReasonHeader.Text = streamReasonExpanded ? "思考过程 ▾" : "思考过程 ▸";
+                streamReasonRotate.BeginAnimation(RotateTransform.AngleProperty,
+                    new DoubleAnimation(streamReasonExpanded ? 90 : 0, new Duration(TimeSpan.FromMilliseconds(180))) {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+                    });
                 reasonScroll.Visibility = streamReasonExpanded ? Visibility.Visible : Visibility.Collapsed;
             };
             reasonStack.Children.Add(streamReasonHeader);
@@ -89,34 +104,27 @@ namespace Xiaosiyou {
             streamReasonBox.Child = reasonStack;
             cardStack.Children.Add(streamReasonBox);
 
-            streamBodyText = new TextBlock {
-                Text = "",
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 14,
-                FontFamily = Theme.UiFont,
-                Foreground = Theme.Ink,
-                LineHeight = 22
-            };
-            cardStack.Children.Add(streamBodyText);
+            streamBodyHost = new ContentControl { Focusable = false };
+            cardStack.Children.Add(streamBodyHost);
 
             var card = new Border {
                 Background = Theme.Surface,
                 BorderBrush = Theme.Border,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(4, 14, 14, 14),
-                Padding = new Thickness(14, 10, 14, 10),
+                CornerRadius = new CornerRadius(4, 15, 15, 15),
+                Padding = new Thickness(15, 11, 15, 11),
                 Child = cardStack
             };
             Grid.SetColumn(card, 1);
             row.Children.Add(card);
 
             streamCard = new Border { Child = row };
-            AmbientEffects.AnimateFadeSlideIn(streamCard, 8, 0.20, 0);
+            AmbientEffects.AnimateExpoIn(streamCard, 10, 0.28, 0);
             turns.Children.Add(streamCard);
             if (ShouldStickToBottom()) scroll.ScrollToEnd();
 
             if (streamFlushTimer == null) {
-                streamFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(45) };
+                streamFlushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(110) };
                 streamFlushTimer.Tick += delegate {
                     streamFlushTimer.Stop();
                     if (streamDirty) FlushStreamUi();
@@ -171,7 +179,9 @@ namespace Xiaosiyou {
                     if (display == "[需要截图]") display = "";
                 }
             }
-            streamBodyText.Text = display;
+            if (streamBodyHost != null) {
+                streamBodyHost.Content = MarkdownView.RenderStreaming(display, files.Folder);
+            }
 
             if (stick) scroll.ScrollToEnd();
         }
@@ -187,28 +197,49 @@ namespace Xiaosiyou {
             }
             streamReasonBox = null;
             streamReasonHeader = null;
+            streamReasonRotate = null;
             streamReasonText = null;
-            streamBodyText = null;
+            streamBodyHost = null;
         }
 
-        async Task<StreamResult> AskWithPicture(string question) {
+        async Task<StreamResult> AskWithPicture(string promptToSend, string displayQuestion) {
             var endpoint = chat.Settings.Vision;
             if (String.IsNullOrEmpty(endpoint.ProtectedKey)) {
-                throw new InvalidOperationException("这个问题需要看图。可在 API 设置中添加视觉模型，再点「看图提问」。");
+                throw new InvalidOperationException("这个问题需要看图。可在 API 设置中添加视觉模型，再点「看图」。");
             }
             SetThinkingStage("正在准备所选窗口的截图…");
-            sourceText.Text = "一起看 · " + WindowReader.CurrentTitle(target);
+            string winTitle = WindowReader.CurrentTitle(target);
+            sourceText.Text = "一起看 · " + winTitle;
             var picture = await Task.Run(() => WindowReader.Capture(target));
             pending.Token.ThrowIfCancellationRequested();
             if (Host == null || !Host.IsVisible) {
-                throw new InvalidOperationException("请打开本对话并点「看图提问」确认截图。");
+                throw new InvalidOperationException("请打开本对话并点「看图」确认截图。");
             }
             if (!Ui.ConfirmImage(Host, endpoint, picture)) {
                 SetStatus("已取消本次截图。", false);
                 return null;
             }
+            SaveThumbnailIntoLastUserLine(picture, "陪读窗口 · " + winTitle);
             SetThinkingStage("已发送截图，等待小丝侑回复…");
-            return await chat.AskStream(endpoint, question, null, picture, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
+            return await chat.AskStream(endpoint, promptToSend, null, picture, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
+        }
+
+        void SaveThumbnailIntoLastUserLine(byte[] png, string sourceLabel) {
+            try {
+                string rel = files.SaveAttachmentThumbnail(png);
+                if (rel == null) return;
+                int lastUser = conversation.Lines.FindLastIndex(l => l.role == "user");
+                if (lastUser < 0) return;
+                string existing = conversation.Lines[lastUser].content ?? "";
+                if (existing.IndexOf("](附件/", StringComparison.Ordinal) >= 0) return;
+                var nextLines = new List<Line>(conversation.Lines);
+                nextLines[lastUser] = new Line {
+                    role = "user",
+                    content = existing + "\n\n![来源：" + sourceLabel.Replace("]", "）") + "](" + rel + ")"
+                };
+                files.ReplaceLines(conversation, nextLines);
+                requestRevision = conversation.Revision;
+            } catch (Exception) { }
         }
 
         void Notice(string message) {
@@ -229,22 +260,40 @@ namespace Xiaosiyou {
                 question = pendingImg != null ? "请看看这张图片。" : ("请阅读附件：" + pendingFileName);
             }
 
-            if (repeat == null) {
-                foreach (var pair in Shortcuts) {
-                    if (question != pair.Key && !question.StartsWith(pair.Key+" ") && !question.StartsWith(pair.Key+"\n")) continue;
-                    if (pair.Key == "/总结当前窗口" && (target == null || pendingImg != null)) {
-                        SetStatus("请先选择或继续一起看，并移除单独附加的图片。",true);
-                        return;
-                    }
-                    string detail = question.Substring(pair.Key.Length).Trim();
-                    if (target == null && detail.Length == 0 && pendingFile == null && pendingImg == null && !picture) {
-                        SetStatus("请在短语后补充内容、添加附件，或选择一起看的窗口。",true);
-                        return;
-                    }
-                    question = pair.Value + (detail.Length == 0 ? "" : "\n" + detail);
-                    break;
+            string promptToSend = question;
+            string expandedPrompt, shortcutError;
+            if (ExpandShortcut(question, target != null, pendingImg != null, pendingFile != null, picture, out expandedPrompt, out shortcutError)) {
+                if (shortcutError != null) {
+                    SetStatus(shortcutError, true);
+                    return;
+                }
+                promptToSend = expandedPrompt;
+            }
+
+            // 发送用户自带图片前先确认，取消时不会往聊天记录里写入空提问。
+            if (pendingImg != null) {
+                var visionEp = chat.Settings.Vision;
+                if (String.IsNullOrEmpty(visionEp.ProtectedKey)) {
+                    SetStatus("发送图片需要视觉模型。可在「API 设置 → 视觉模型」里配置。", true);
+                    return;
+                }
+                if (!Ui.ConfirmImage(Host, visionEp, pendingImg)) {
+                    SetStatus("已取消发送图片。", false);
+                    return;
                 }
             }
+
+            string savedQuestion = question;
+            if (pendingImg != null && repeat == null) {
+                try {
+                    string rel = files.SaveAttachmentThumbnail(pendingImg);
+                    if (rel != null) {
+                        string src = (pendingImgName ?? "图片附件").Replace("]", "）");
+                        savedQuestion = question + "\n\n![来源：" + src + "](" + rel + ")";
+                    }
+                } catch (Exception) { }
+            }
+
             var command = (picture || pendingImg != null || pendingFile != null) ? Match.Empty : Regex.Match(question,
                 @"^(?:小丝侑[，,、 ]*)?(?:请你|请|你能不能|你能|你可以|给我|你|快点|快|来)?\s*(?<direction>[向往]?[左右])?(?<verb>跑|跳)(?:一跑|一跳|跑|跳|起来|一下|一段|几步|两步|一步|步)?(?:给我看(?:看)?)?[吧呀啊好吗嘛吗！!？?。~～\s]*$");
 
@@ -252,7 +301,7 @@ namespace Xiaosiyou {
                 files.Refresh();
                 if (removed) return;
                 prior = conversation.Lines.ToList();
-                if (repeat == null) files.Append(conversation, "user", question);
+                if (repeat == null) files.Append(conversation, "user", savedQuestion);
                 else {
                     int index = conversation.Lines.FindLastIndex(l => l.role == "user");
                     prior = conversation.Lines.Take(index).ToList();
@@ -292,6 +341,7 @@ namespace Xiaosiyou {
             bool partialStopped = false;
             string capturedReasoning = null;
             double capturedSeconds = 0;
+            WindowReadResult capturedExcerpt = null;
             try {
                 string reply = null;
                 StreamResult res = null;
@@ -311,31 +361,27 @@ namespace Xiaosiyou {
                     reply = "记住了。你可以在「设置与记录 → 查看或删除长期记忆」里找到它。";
                 } else if (pendingImg != null) {
                     var endpoint = chat.Settings.Vision;
-                    if (String.IsNullOrEmpty(endpoint.ProtectedKey)) {
-                        AttachImage(pendingImg, pendingImgName);
-                        throw new InvalidOperationException("发送图片需要视觉模型。可在「API 设置 → 视觉模型」里配置。");
-                    }
-                    if (!Ui.ConfirmImage(Host, endpoint, pendingImg)) {
-                        AttachImage(pendingImg, pendingImgName);
-                        SetStatus("已取消发送图片。", false);
-                        reply = null;
-                    } else {
-                        SetThinkingStage("已发送图片，等待小丝侑回复…");
-                        res = await chat.AskStream(endpoint, question, null, pendingImg, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
-                    }
+                    SetThinkingStage("已发送图片，等待小丝侑回复…");
+                    res = await chat.AskStream(endpoint, promptToSend, null, pendingImg, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
                 } else if (picture) {
                     if (target == null) throw new InvalidOperationException("请先选择要一起看的窗口。");
-                    res = await AskWithPicture(question);
+                    res = await AskWithPicture(promptToSend, savedQuestion);
                 } else {
                     if (String.IsNullOrEmpty(chat.Settings.Text.ProtectedKey)) {
                         throw new InvalidOperationException("请先在右上角「设置与记录 → API 设置」里填写文字 API 密钥。");
                     }
                     string excerpt = null;
+                    string excerptHeader = null;
                     if (target != null) {
                         sourceText.Text = "一起看 · " + WindowReader.CurrentTitle(target);
                         SetThinkingStage("正在读取所选窗口…");
                         bool ocr = forceOcr.IsChecked == true;
-                        excerpt = await Task.Run(() => WindowReader.Read(target, ocr));
+                        capturedExcerpt = await Task.Run(() => WindowReader.ReadDetailed(target, ocr));
+                        lastWindowRead = capturedExcerpt;
+                        excerpt = capturedExcerpt.Text;
+                        excerptHeader = capturedExcerpt.UsedOcr
+                            ? "【本次所选窗口的文字（来源：本地 OCR 识别，共 " + capturedExcerpt.LineCount + " 行；OCR 对换行与空白排版可能存在误差，若问题涉及换行或排版请提醒用户核对原窗口）】"
+                            : "【本次所选窗口的文字（来源：UI 正文直读，共 " + capturedExcerpt.LineCount + " 行；文本中的换行符代表原窗口的真实换行，请严格按换行判断行数，若涉及视觉排版细节不确定请提示用户核对原窗口）】";
                     }
                     if (!String.IsNullOrEmpty(pendingFile)) {
                         string fileBlock = "【附件：" + pendingFileName + "】\n" + pendingFile;
@@ -343,11 +389,11 @@ namespace Xiaosiyou {
                     }
                     SetThinkingStage("正在等小丝侑回复…");
                     pending.Token.ThrowIfCancellationRequested();
-                    res = await chat.AskStream(chat.Settings.Text, question, excerpt, null, target != null, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
+                    res = await chat.AskStream(chat.Settings.Text, promptToSend, excerpt, null, target != null, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta, excerptHeader);
                     if (target != null && res != null && res.Content == "[需要截图]" && !res.Stopped) {
                         StopStreamCard();
                         StartThinking("正在准备所选窗口的截图…");
-                        res = await AskWithPicture(question);
+                        res = await AskWithPicture(promptToSend, savedQuestion);
                     }
                 }
 
@@ -368,7 +414,7 @@ namespace Xiaosiyou {
                 if (removed || conversation.Revision != requestRevision) return;
                 if (!partialStopped || !stoppedByUser) pending.Token.ThrowIfCancellationRequested();
                 StopStreamCard();
-                files.Append(conversation, "assistant", reply, capturedReasoning, capturedSeconds);
+                files.Append(conversation, "assistant", reply, capturedReasoning, capturedSeconds, capturedExcerpt);
                 if (partialStopped) {
                     SetStatus("已停止生成（已保留已输出内容）。", false);
                     retryBtn.Visibility = Visibility.Visible;

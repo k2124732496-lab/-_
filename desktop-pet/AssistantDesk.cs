@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using System.Diagnostics;
 using System.IO;
@@ -172,16 +173,126 @@ namespace Xiaosiyou {
             }
         }
         static void ShowResult(DeskJob job) {
-            var panel=new StackPanel();
-            var win=new Window{Title="任务报告 · "+job.Record.State, Width=480,Height=400,Background=Theme.Paper,
-                Content=new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}};
-            panel.Margin=new Thickness(16);
-            panel.Children.Add(Ui.Label(job.Record.Goal));
-            panel.Children.Add(Ui.MutedLabel(job.Record.Seconds+" 秒 · "+job.Record.Steps.Count+" 步"));
-            panel.Children.Add(new TextBox {Text=last+"\n"+String.Join("\n",job.Record.Steps),
-                IsReadOnly=true,TextWrapping=TextWrapping.Wrap,MaxHeight=350,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
-            win.ShowActivated=false;
+            var win = new Window {
+                Title = "任务报告 · " + job.Record.State,
+                Width = 540,
+                Height = 460,
+                MinWidth = 380,
+                MinHeight = 300,
+                WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                ShowActivated = true
+            };
+            var shell = Theme.AttachChrome(win, 40, true);
+            win.Content = shell;
+
+            var dock = new DockPanel();
+            shell.Child = dock;
+
+            var topBar = new Border {
+                Height = 40,
+                Background = Theme.Paper,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(16, 0, 8, 0)
+            };
+            DockPanel.SetDock(topBar, Dock.Top);
+            dock.Children.Add(topBar);
+
+            var topRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+            topBar.Child = topRow;
+
+            bool userPinned = false;
+            var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(rightBtns, Dock.Right);
+            topRow.Children.Add(rightBtns);
+
+            var pinBtn = Theme.IconBtn("pin", "置顶任务报告", null, false, 28, 12);
+            pinBtn.Click += delegate {
+                userPinned = !userPinned;
+                win.Topmost = userPinned;
+                pinBtn.Background = userPinned ? Theme.AccentSoft : Brushes.Transparent;
+                pinBtn.Content = Theme.Icon("pin", 12, userPinned ? Theme.AccentInk : Theme.Muted);
+            };
+            Theme.ChromeInteractive(pinBtn);
+            rightBtns.Children.Add(pinBtn);
+
+            var closeBtn = Theme.IconBtn("close", "关闭", delegate { win.Close(); }, true, 28, 12);
+            Theme.ChromeInteractive(closeBtn);
+            rightBtns.Children.Add(closeBtn);
+
+            topRow.Children.Add(new TextBlock {
+                Text = "任务报告 · " + job.Record.State,
+                FontFamily = Theme.SerifFont,
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Ink,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var footer = new StackPanel {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(16, 8, 16, 14)
+            };
+            DockPanel.SetDock(footer, Dock.Bottom);
+            if (!String.IsNullOrEmpty(job.Record.Folder) && Directory.Exists(job.Record.Folder)) {
+                footer.Children.Add(Ui.Button("打开工作目录", delegate {
+                    try { Process.Start("explorer.exe", "\"" + job.Record.Folder + "\""); } catch (Exception) { }
+                }));
+            }
+            var okBtn = Ui.Button("关闭", delegate { win.Close(); }, true);
+            okBtn.Margin = new Thickness(6, 2, 0, 2);
+            footer.Children.Add(okBtn);
+            dock.Children.Add(footer);
+
+            var panel = new StackPanel { Margin = new Thickness(18, 14, 18, 6) };
+            panel.Children.Add(new TextBlock {
+                Text = job.Record.Goal,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.Ink,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+            panel.Children.Add(Ui.MutedLabel(job.Record.Seconds + " 秒 · " + job.Record.Steps.Count + " 步"));
+
+            var bodyCard = new Border {
+                Background = Theme.Surface,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 4, 0, 10),
+                Child = MarkdownView.Render(last, false)
+            };
+            panel.Children.Add(bodyCard);
+
+            if (job.Record.Steps.Count > 0) {
+                panel.Children.Add(Ui.MutedLabel("执行记录"));
+                panel.Children.Add(new TextBox {
+                    Text = String.Join("\n", job.Record.Steps),
+                    IsReadOnly = true,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontFamily = Theme.MonoFont,
+                    FontSize = 12,
+                    MaxHeight = 160,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+                });
+            }
+
+            dock.Children.Add(new ScrollViewer {
+                Content = panel,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            });
+
+            // 启动时强制浮到聊天窗与目标应用之前，待空闲后再解除临时置顶以免一直遮挡其他窗口。
+            win.Topmost = true;
             win.Show();
+            win.Activate();
+            win.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(delegate {
+                if (win.IsVisible && !userPinned) win.Topmost = false;
+            }));
         }
         public static void Save(DeskJob job) { Persist(job); }
         static partial void Persist(DeskJob job);
@@ -202,8 +313,25 @@ namespace Xiaosiyou {
             var vision=new CheckBox{Content="允许本次多次发送目标窗口截图",IsEnabled=FocusGuard.HasEndpoint(store.Settings.Vision)};
             panel.Children.Add(vision);
             panel.Children.Add(Ui.MutedLabel("生成计划时向文字模型发送任务。授权后会发送目录路径、相关文件名与窗口文字，必要时在本地截图识字。请勿输入密码或验证码。"));
-            var plan=Ui.Label("");
-            panel.Children.Add(plan);
+            var planHost = new ContentControl();
+            var planMeta = Ui.MutedLabel("");
+            planMeta.Visibility = Visibility.Collapsed;
+            var planCard = new Border {
+                Background = Theme.Surface,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 6, 0, 8),
+                Visibility = Visibility.Collapsed,
+                Child = new StackPanel {
+                    Children = {
+                        new ScrollViewer { Content = planHost, MaxHeight = 220, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled },
+                        planMeta
+                    }
+                }
+            };
+            panel.Children.Add(planCard);
             DeskJob approved=null;
             string approvedFolder=null;
             var start=Ui.Button("授权并加入队列",delegate {
@@ -233,20 +361,28 @@ namespace Xiaosiyou {
                     var job=new DeskJob(store,record,vision.IsChecked==true,background.IsChecked==true);
                     var model=job.Text;
                     string folder=record.Folder;
-                    plan.Text="生成中…";
+                    planCard.Visibility = Visibility.Visible;
+                    planHost.Content = Ui.MutedLabel("生成中…");
+                    planMeta.Visibility = Visibility.Collapsed;
                     var result=await store.AskRaw(model,"只用中文简述预计步骤、影响范围和验收方式。不要执行。可用能力："+job.Capabilities,text,null,CancellationToken.None,480);
                     if(!win.IsVisible || text!=task.Text.Trim() || folder!=record.Folder ||
                         job.Background!=(background.IsChecked==true) || (job.Vision!=null)!=(vision.IsChecked==true)) {
-                        plan.Text="设置已变化，请重新生成计划。"; return;
+                        planHost.Content = Ui.MutedLabel("设置已变化，请重新生成计划。"); return;
                     }
-                    plan.Text=result+"\n文字 · "+model.Address().Host+" / "+model.Model+
-                        (vision.IsChecked==true?"\n视觉 · "+job.Vision.Address().Host+" / "+job.Vision.Model:"");
+                    planHost.Content = MarkdownView.Render(result, false);
+                    planMeta.Text = "文字 · " + model.Address().Host + " / " + model.Model +
+                        (vision.IsChecked == true ? "\n视觉 · " + job.Vision.Address().Host + " / " + job.Vision.Model : "");
+                    planMeta.Visibility = Visibility.Visible;
                     record.Goal=text; job.Plan=result; approvedFolder=folder;
                     approved=job; start.IsEnabled=!String.IsNullOrWhiteSpace(result);
-                } catch(Exception ex) {plan.Text=ex.GetBaseException().Message;}
+                } catch(Exception ex) { planCard.Visibility = Visibility.Visible; planHost.Content = Ui.MutedLabel(ex.GetBaseException().Message); }
                 finally {preview.IsEnabled=true;}
             };
-            panel.Children.Add(preview);panel.Children.Add(start);
+            var actionRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 4) };
+            actionRow.Children.Add(preview);
+            start.Margin = new Thickness(6, 2, 0, 2);
+            actionRow.Children.Add(start);
+            panel.Children.Add(actionRow);
             History(panel,win,store,conversation);
             win.ShowDialog();
         }

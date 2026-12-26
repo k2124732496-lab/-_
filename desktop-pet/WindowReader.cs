@@ -19,6 +19,11 @@ namespace Xiaosiyou {
         public string Title;
         public override string ToString() { return Title; }
     }
+    class WindowReadResult {
+        public string Text;
+        public bool UsedOcr;
+        public int LineCount;
+    }
     static class WindowReader {
         delegate bool VisitWindow(IntPtr handle, IntPtr state);
         [DllImport("user32.dll")] static extern bool EnumWindows(VisitWindow visit, IntPtr state);
@@ -52,6 +57,10 @@ namespace Xiaosiyou {
             var title = new StringBuilder(512);
             return GetWindowText(target.Handle, title, title.Capacity) > 0 ? title.ToString() : target.Title;
         }
+        internal static string NormalizeLineBreaks(string text) {
+            if (String.IsNullOrEmpty(text)) return "";
+            return text.Replace("\uFFFC", "").Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n', ' ', '\t');
+        }
         static string VisibleText(TargetWindow target) {
             var root = AutomationElement.FromHandle(target.Handle);
             var fields = root.FindAll(TreeScope.Subtree, new OrCondition(
@@ -62,14 +71,22 @@ namespace Xiaosiyou {
                 object provider;
                 var bounds = field.Current.BoundingRectangle;
                 // 排除地址栏、搜索框和不可见标签页，只读取多行正文区域。
-                if (field.Current.IsOffscreen || field.Current.IsPassword || bounds.Height < 64 || bounds.Width < 100 ||
-                    !field.TryGetCurrentPattern(TextPattern.Pattern, out provider)) continue;
-                var body = new StringBuilder();
-                foreach (var range in ((TextPattern)provider).GetVisibleRanges()) {
-                    if (body.Length >= TextLimit) break;
-                    body.AppendLine(range.GetText(TextLimit - body.Length));
+                if (field.Current.IsOffscreen || field.Current.IsPassword || bounds.Height < 64 || bounds.Width < 100) continue;
+                string value = "";
+                if (field.TryGetCurrentPattern(TextPattern.Pattern, out provider)) {
+                    var body = new StringBuilder();
+                    foreach (var range in ((TextPattern)provider).GetVisibleRanges()) {
+                        if (body.Length >= TextLimit) break;
+                        string chunk = range.GetText(TextLimit - body.Length);
+                        if (body.Length > 0 && chunk.Length > 0 && body[body.Length - 1] != '\n' && body[body.Length - 1] != '\r')
+                            body.Append('\n');
+                        body.Append(chunk);
+                    }
+                    value = NormalizeLineBreaks(body.ToString());
                 }
-                string value = body.ToString().Replace("\uFFFC", "").Trim();
+                if (value.Length == 0 && field.TryGetCurrentPattern(ValuePattern.Pattern, out provider)) {
+                    value = NormalizeLineBreaks(((ValuePattern)provider).Current.Value);
+                }
                 if (value.Length > best.Length) best = value;
             }
             return best;
@@ -105,18 +122,30 @@ namespace Xiaosiyou {
                 }
             }
         }
-        public static async Task<string> Read(TargetWindow target, bool forceOcr) {
+        public static async Task<WindowReadResult> ReadDetailed(TargetWindow target, bool forceOcr) {
             Check(target);
             string text = "";
+            bool usedOcr = false;
             if (!forceOcr) {
                 try { text = VisibleText(target); }
                 catch (ElementNotAvailableException) { }
                 catch (InvalidOperationException) { }
                 catch (COMException) { }
             }
-            if (text.Length == 0) text = await Recognize(await Capture(target));
+            if (text.Length == 0) {
+                text = NormalizeLineBreaks(await Recognize(await Capture(target)));
+                usedOcr = true;
+            }
             if (text.Length == 0) throw new InvalidOperationException("没有读到窗口文字。请显示需要阅读的段落，或使用「看图提问」。");
-            return text.Substring(0, Math.Min(text.Length, TextLimit));
+            if (text.Length > TextLimit) text = text.Substring(0, TextLimit);
+            return new WindowReadResult {
+                Text = text,
+                UsedOcr = usedOcr,
+                LineCount = text.Split('\n').Length
+            };
+        }
+        public static async Task<string> Read(TargetWindow target, bool forceOcr) {
+            return (await ReadDetailed(target, forceOcr)).Text;
         }
     }
 }

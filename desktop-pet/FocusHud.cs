@@ -63,6 +63,12 @@ namespace Xiaosiyou {
             card.MaxWidth = 196;
 
             var root = new StackPanel();
+            root.Children.Add(new Border {
+                Height = 1,
+                Background = Theme.TopRimBrush(),
+                Margin = new Thickness(2, -5, 2, 5),
+                IsHitTestVisible = false
+            });
 
             var topRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
             statusDot.Width = 7;
@@ -97,7 +103,7 @@ namespace Xiaosiyou {
             barTrack.CornerRadius = new CornerRadius(2);
             barTrack.Background = Theme.Border;
             barTrack.Margin = new Thickness(0, 5, 0, 0);
-            barTrack.Width = 128;
+            barTrack.MinWidth = 128;
             barTrack.HorizontalAlignment = HorizontalAlignment.Stretch;
 
             barFill.Height = 3.5;
@@ -358,11 +364,17 @@ namespace Xiaosiyou {
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(7, 2, 7, 2)
             };
+            var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var alertIc = Theme.Icon("alert", 12, Theme.Danger);
+            alertIc.Margin = new Thickness(0, 0, 5, 0);
             badgeText.FontFamily = Theme.UiFont;
             badgeText.FontSize = 11.5;
             badgeText.FontWeight = FontWeights.SemiBold;
             badgeText.Foreground = Theme.Danger;
-            badgeBg.Child = badgeText;
+            badgeText.VerticalAlignment = VerticalAlignment.Center;
+            badgeRow.Children.Add(alertIc);
+            badgeRow.Children.Add(badgeText);
+            badgeBg.Child = badgeRow;
             DockPanel.SetDock(badgeBg, Dock.Left);
             header.Children.Add(badgeBg);
 

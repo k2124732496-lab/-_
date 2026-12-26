@@ -20,11 +20,81 @@ using System.Windows.Threading;
 
 namespace Xiaosiyou {
     partial class ChatWindow : UserControl {
-        static readonly Dictionary<string,string> Shortcuts = new Dictionary<string,string> {
-            { "/总结当前窗口", "请总结当前窗口的主要内容，列出关键结论和待办。" },
-            { "/解释代码", "请解释这段代码的用途、执行流程和容易出错的地方。" },
-            { "/润色", "请保留原意和事实，润色下面的文字，直接给出修改稿。" }
+        static readonly string[] ShortcutMenuItems = new[] {
+            "/总结当前窗口",
+            "/解释代码",
+            "/润色",
+            "/润色 正式",
+            "/润色 简洁"
         };
+
+        internal static bool ExpandShortcut(string raw, bool hasTarget, bool hasImage, bool hasFile, bool hasPicture, out string expanded, out string error) {
+            expanded = raw;
+            error = null;
+            string q = (raw ?? "").Trim();
+            if (q.Length == 0 || q[0] != '/') return false;
+
+            if (MatchShortcutPrefix(q, "/总结当前窗口")) {
+                if (!hasTarget || hasImage) {
+                    error = "请先点「一起看」选择或继续窗口，并移除单独附加的图片。";
+                    return true;
+                }
+                string detail = StripShortcutPrefix(q, "/总结当前窗口");
+                expanded = "请总结当前窗口的主要内容，分条列出关键结论、重点细节与待办事项。" + (detail.Length == 0 ? "" : "\n补充要求：" + detail);
+                return true;
+            }
+
+            if (MatchShortcutPrefix(q, "/解释代码")) {
+                string detail = StripShortcutPrefix(q, "/解释代码");
+                if (!hasTarget && detail.Length == 0 && !hasFile && !hasImage && !hasPicture) {
+                    error = "请在「/解释代码」后粘贴代码、添加附件，或先用「一起看」绑定窗口。";
+                    return true;
+                }
+                expanded = "请解释这段代码的用途、执行流程、关键参数和容易出错的地方。" + (detail.Length == 0 ? "" : "\n\n" + detail);
+                return true;
+            }
+
+            if (q.StartsWith("/润色", StringComparison.Ordinal)) {
+                string rest = q.Substring("/润色".Length).TrimStart(' ', '　', '\t', '\r', '\n', ':', '：', ',', '，');
+                string style = "自然通顺";
+                if (rest.StartsWith("正式", StringComparison.Ordinal)) {
+                    style = "专业正式、措辞严谨";
+                    rest = rest.Substring(2).TrimStart(' ', '　', '\t', '\r', '\n', ':', '：', ',', '，');
+                } else if (rest.StartsWith("简洁", StringComparison.Ordinal)) {
+                    style = "精炼简洁、去掉冗余";
+                    rest = rest.Substring(2).TrimStart(' ', '　', '\t', '\r', '\n', ':', '：', ',', '，');
+                } else if (rest.StartsWith("学术", StringComparison.Ordinal)) {
+                    style = "学术书面、逻辑严密";
+                    rest = rest.Substring(2).TrimStart(' ', '　', '\t', '\r', '\n', ':', '：', ',', '，');
+                }
+                if (rest.Length == 0 && !hasTarget && !hasFile && !hasImage && !hasPicture) {
+                    error = "请在「/润色」后粘贴需要修改的文字（例：「/润色 简洁 这段话有点啰嗦…」），或先绑定陪读窗口。";
+                    return true;
+                }
+                string targetHint = rest.Length == 0
+                    ? "请对本次提供的窗口/附件正文进行实质性润色。"
+                    : "待润色原文如下：\n" + rest;
+                expanded = "你是一名资深中文文字编辑。请按「" + style + "」的风格对原文做**实质性改写润色**："
+                    + "必须优化用词准确性、句式流畅度、逻辑衔接与信息密度（不要只改标点或原样照搬），同时严格保留原意与全部事实数据。\n"
+                    + "输出格式：\n**润色稿**\n（给出可直接使用的完整改写结果）\n\n**主要改动**\n（用 2–3 条简述关键修改点）\n\n"
+                    + targetHint;
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool MatchShortcutPrefix(string text, string prefix) {
+            if (!text.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            if (text.Length == prefix.Length) return true;
+            char next = text[prefix.Length];
+            return next == ' ' || next == '　' || next == '\t' || next == '\r' || next == '\n' || next == ':' || next == '：' || next == ',' || next == '，';
+        }
+
+        static string StripShortcutPrefix(string text, string prefix) {
+            if (text.Length <= prefix.Length) return "";
+            return text.Substring(prefix.Length).TrimStart(' ', '　', '\t', '\r', '\n', ':', '：', ',', '，').Trim();
+        }
         readonly LocalChat chat;
         readonly Action<string> animate;
         readonly Conversations files;
@@ -37,12 +107,14 @@ namespace Xiaosiyou {
         readonly TextBox input = new TextBox();
         readonly TextBlock placeholder = new TextBlock();
         readonly Border composerCard = new Border();
+        Border rimLine;
 
         readonly Border readingBar = new Border();
         readonly Ellipse readingDot = new Ellipse();
         readonly TextBlock sourceText = new TextBlock();
         readonly CheckBox forceOcr = new CheckBox();
-        readonly Button resumeBtn, switchWinBtn, stopWatchBtn;
+        readonly Button resumeBtn, viewExcerptBtn, switchWinBtn, stopWatchBtn;
+        WindowReadResult lastWindowRead;
 
         readonly Border statusBanner = new Border();
         readonly TextBlock statusText = new TextBlock();
@@ -58,6 +130,8 @@ namespace Xiaosiyou {
 
         readonly CheckBox deep = new CheckBox();
         readonly Button watchBtn, visionBtn, gestureBtn, presetBtn, sendBtn;
+        readonly List<Control> composerPills = new List<Control>();
+        bool statusIsError;
         readonly TextBlock presetLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
         readonly StackPanel sendContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         readonly ContentControl sendIconHost = new ContentControl { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
@@ -79,11 +153,19 @@ namespace Xiaosiyou {
         readonly List<Ellipse> thinkingDots = new List<Ellipse>();
         readonly List<TranslateTransform> thinkingDotMoves = new List<TranslateTransform>();
 
+        readonly Border searchMatchBar = new Border();
+        readonly TextBlock searchMatchLabel = new TextBlock();
+        readonly List<FrameworkElement> turnViews = new List<FrameworkElement>();
+        readonly List<int> matchIndices = new List<int>();
+        string activeSearchQuery = "";
+        int activeMatchCursor = -1;
+
         Border streamCard;
         Border streamReasonBox;
-        TextBlock streamReasonHeader;
+        StackPanel streamReasonHeader;
+        RotateTransform streamReasonRotate;
         TextBlock streamReasonText;
-        TextBlock streamBodyText;
+        ContentControl streamBodyHost;
         bool streamReasonExpanded;
         readonly StringBuilder streamContentBuf = new StringBuilder();
         readonly StringBuilder streamReasonBuf = new StringBuilder();
@@ -120,9 +202,12 @@ namespace Xiaosiyou {
             // 装饰层垫在对话内容之下：柔光与光晕负责层次，不拦截鼠标。
             var stage = new Grid();
             stage.Children.Add(Theme.Ambient());
+            stage.Children.Add(AmbientEffects.CreateEditorialGutters(840));
             stage.Children.Add(layout);
 
-            dropOverlay.Background = new SolidColorBrush(Color.FromArgb(185, 250, 246, 240));
+            dropOverlay.Background = Theme.IsNight
+                ? new SolidColorBrush(Color.FromArgb(205, 27, 25, 24))
+                : new SolidColorBrush(Color.FromArgb(205, 251, 248, 243));
             dropOverlay.BorderBrush = Theme.Accent;
             dropOverlay.BorderThickness = new Thickness(2);
             dropOverlay.CornerRadius = new CornerRadius(14);
@@ -147,8 +232,12 @@ namespace Xiaosiyou {
 
             Content = stage;
 
-            // 底部交互区域：浮动陪读条 + 轻提示条 + 一体化圆角输入舱
-            var bottomDock = new StackPanel { Margin = new Thickness(18, 4, 18, 14) };
+            // 底部交互区域：浮动陪读条 + 轻提示条 + 一体化圆角输入舱（居中限宽，宽屏更均衡）
+            var bottomDock = new StackPanel {
+                Margin = new Thickness(20, 4, 20, 14),
+                MaxWidth = 860,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
             DockPanel.SetDock(bottomDock, Dock.Bottom);
             layout.Children.Add(bottomDock);
 
@@ -176,9 +265,21 @@ namespace Xiaosiyou {
             forceOcr.Margin = new Thickness(6, 0, 0, 0);
             forceOcr.Padding = new Thickness(8, 3, 8, 3);
             forceOcr.FontSize = 12;
+            forceOcr.ToolTip = "当原窗口为图片/扫描件或直读不全时，改为截图识字";
             forceOcr.IsChecked = item.Ocr;
             forceOcr.Click += delegate { item.Ocr = forceOcr.IsChecked == true; files.Write(item); };
             readingActions.Children.Add(forceOcr);
+
+            viewExcerptBtn = new Button {
+                Content = "查看原文",
+                Style = Theme.StyleOf("GhostButtonStyle"),
+                Padding = new Thickness(8, 4, 8, 4),
+                FontSize = 12,
+                Margin = new Thickness(4, 0, 0, 0),
+                ToolTip = "查看本次读取到的原窗口文字、来源与真实行数"
+            };
+            viewExcerptBtn.Click += async delegate { await OpenExcerptPreview(); };
+            readingActions.Children.Add(viewExcerptBtn);
 
             resumeBtn = new Button {
                 Content = "继续一起看",
@@ -296,7 +397,7 @@ namespace Xiaosiyou {
             // 阴影不直接挂在输入舱上：特效会让舱内文字失去 ClearType。加入容器时由 Theme.Shadowed 垫到底层。
 
             var composerStack = new StackPanel();
-            var rimLine = new Border {
+            rimLine = new Border {
                 Height = 1,
                 Background = Theme.TopRimBrush(),
                 Margin = new Thickness(4, -9, 4, 8),
@@ -369,25 +470,34 @@ namespace Xiaosiyou {
             var pills = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             deep.Content = PillLabel("sparkle", "深入思考", Theme.Ink);
             deep.Style = Theme.StyleOf("PillCheckBoxStyle");
-            deep.Margin = new Thickness(0, 2, 6, 2);
+            deep.Padding = new Thickness(9, 4, 9, 4);
+            deep.FontSize = 12.5;
+            deep.Margin = new Thickness(0, 2, 5, 2);
+            deep.ToolTip = "开启深度推理：适合数学推导、代码排障和复杂分析";
             deep.IsChecked = item.Deep;
             deep.Click += delegate { item.Deep = deep.IsChecked == true; files.Write(item); };
+            composerPills.Add(deep);
             pills.Children.Add(deep);
 
             watchBtn = new Button {
                 Content = PillLabel("window", "一起看", Theme.Ink),
                 Style = Theme.StyleOf("PillButtonStyle"),
-                Margin = new Thickness(0, 2, 6, 2),
-                ToolTip = "选择一起看的窗口"
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 12.5,
+                Margin = new Thickness(0, 2, 5, 2),
+                ToolTip = "绑定记事本、浏览器或 PDF 窗口，提问时自动读取当前正文（可点「查看原文」核对）"
             };
             watchBtn.Click += delegate { ChooseTarget(); };
+            composerPills.Add(watchBtn);
             pills.Children.Add(watchBtn);
 
             visionBtn = new Button {
-                Content = PillLabel("camera", "看图提问", Theme.Ink),
+                Content = PillLabel("camera", "看图", Theme.Ink),
                 Style = Theme.StyleOf("PillButtonStyle"),
-                Margin = new Thickness(0, 2, 6, 2),
-                ToolTip = "框选屏幕区域或截取所选窗口"
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 12.5,
+                Margin = new Thickness(0, 2, 5, 2),
+                ToolTip = "框选屏幕区域或截取陪读窗口（也可直接 Ctrl+V 贴图或拖拽文件）"
             };
             visionBtn.Click += delegate {
                 if (busy) return;
@@ -406,41 +516,70 @@ namespace Xiaosiyou {
                 vmenu.Placement = PlacementMode.Top;
                 vmenu.IsOpen = true;
             };
+            composerPills.Add(visionBtn);
             pills.Children.Add(visionBtn);
 
             gestureBtn = new Button {
                 Content = PillLabel("smile", "动作", Theme.Ink),
                 Style = Theme.StyleOf("PillButtonStyle"),
-                Margin = new Thickness(0, 2, 6, 2),
-                ToolTip = "让小丝侑做表情或动作"
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 12.5,
+                Margin = new Thickness(0, 2, 5, 2),
+                ToolTip = "打开表情与动作面板（也可输入「跳一下」「伸懒腰」「玩道具」）"
             };
             gestureBtn.Click += delegate { ToggleGesturePopup(); };
+            composerPills.Add(gestureBtn);
             pills.Children.Add(gestureBtn);
-            var phrases = new Button { Content="/ 短语", Style=Theme.StyleOf("PillButtonStyle"), Margin=new Thickness(0,2,6,2) };
+            var phrases = new Button {
+                Content = PillLabel("slash", "短语", Theme.Ink),
+                Style = Theme.StyleOf("PillButtonStyle"),
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 12.5,
+                Margin = new Thickness(0, 2, 5, 2),
+                ToolTip = "插入快捷指令：/总结当前窗口、/解释代码、/润色（例：/润色 简洁 这段话…）"
+            };
             var phraseMenu = new ContextMenu { PlacementTarget=phrases, Placement=PlacementMode.Top };
-            foreach (var phrase in Shortcuts.Keys) {
-                var entry = Theme.MenuEntry(phrase);
+            foreach (var phrase in ShortcutMenuItems) {
+                string pickPhrase = phrase;
+                var entry = Theme.MenuEntry(pickPhrase);
                 entry.Click += delegate {
-                    string text = input.Text;
-                    foreach (var prefix in Shortcuts.Keys)
-                        if (text.StartsWith(prefix+" ")) { text = text.Substring(prefix.Length+1); break; }
-                    input.Text = phrase+" "+text;
+                    string text = input.Text.TrimStart();
+                    foreach (var prefix in ShortcutMenuItems) {
+                        if (text == prefix || text.StartsWith(prefix + " ")) {
+                            text = text.Substring(prefix.Length).TrimStart();
+                            break;
+                        }
+                    }
+                    input.Text = pickPhrase + " " + text;
                     input.Focus();
                     input.CaretIndex = input.Text.Length;
+                    if (text.Length == 0 && pickPhrase.StartsWith("/润色", StringComparison.Ordinal)) {
+                        ShowTransientStatus("已插入 " + pickPhrase + " ，请在后面粘贴需要改写的文字后发送。");
+                    }
                 };
                 phraseMenu.Items.Add(entry);
             }
             phrases.Click += delegate { phraseMenu.IsOpen = true; };
+            composerPills.Add(phrases);
             pills.Children.Add(phrases);
-            var assistant = Ui.Button("电脑助手", delegate {
+            var assistant = new Button {
+                Content = PillLabel("terminal", "电脑助手", Theme.Ink),
+                Style = Theme.StyleOf("PillButtonStyle"),
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 12.5,
+                Margin = new Thickness(0, 2, 5, 2),
+                ToolTip = "写下任务后点此：先生成计划，核对授权后执行（结束后报告自动置前）"
+            };
+            assistant.Click += delegate {
                 AssistantDesk.Open(Window.GetWindow(this), chat, conversation, input.Text);
-            });
-            assistant.Style = Theme.StyleOf("PillButtonStyle");
-            assistant.Padding = new Thickness(9, 4, 9, 4);
-            assistant.ToolTip = "预览任务并授权，查看任务历史";
+            };
+            composerPills.Add(assistant);
             pills.Children.Add(assistant);
 
             var presetRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            presetLabel.FontFamily = Theme.MonoFont;
+            presetLabel.FontSize = 11.5;
+            presetLabel.Foreground = Theme.Muted;
             var presetChev = Theme.Icon("chevron-down", 10, Theme.Muted);
             presetChev.Margin = new Thickness(4, 1, 0, 0);
             presetRow.Children.Add(presetLabel);
@@ -448,7 +587,9 @@ namespace Xiaosiyou {
             presetBtn = new Button {
                 Content = presetRow,
                 Style = Theme.StyleOf("PillButtonStyle"),
-                Margin = new Thickness(0, 2, 6, 2),
+                Background = Theme.Sidebar,
+                Padding = new Thickness(9, 4, 8, 4),
+                Margin = new Thickness(0, 2, 5, 2),
                 ToolTip = "快速切换文字模型预设",
                 Visibility = Visibility.Collapsed
             };
@@ -458,8 +599,10 @@ namespace Xiaosiyou {
             toolbar.Children.Add(pills);
             bottomDock.Children.Add(Theme.Shadowed(composerCard, 16, 3, 0.09));
 
-            // 中部对话消息滚动流 + 悬浮「回到底部」圆钮
-            turns.Margin = new Thickness(20, 14, 20, 12);
+            // 中部对话消息滚动流（居中编辑栏限宽 820px）+ 悬浮「回到底部」圆钮
+            turns.Margin = new Thickness(24, 18, 24, 14);
+            turns.MaxWidth = 820;
+            turns.HorizontalAlignment = HorizontalAlignment.Stretch;
             scroll.Content = turns;
             scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
             scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
@@ -493,6 +636,27 @@ namespace Xiaosiyou {
                 }
             };
 
+            // 顶部对话内搜索命中导航条（无搜索词时折叠）
+            searchMatchBar.Background = Theme.Sidebar;
+            searchMatchBar.BorderBrush = Theme.Border;
+            searchMatchBar.BorderThickness = new Thickness(0, 0, 0, 1);
+            searchMatchBar.Padding = new Thickness(16, 6, 12, 6);
+            searchMatchBar.Visibility = Visibility.Collapsed;
+            var smRow = new DockPanel();
+            var smBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(smBtns, Dock.Right);
+            smBtns.Children.Add(Theme.IconBtn("chevron-up", "上一处匹配", delegate { StepSearchMatch(-1); }, false, 24, 11));
+            smBtns.Children.Add(Theme.IconBtn("chevron-down", "下一处匹配", delegate { StepSearchMatch(1); }, false, 24, 11));
+            smBtns.Children.Add(Theme.IconBtn("close", "关闭高亮", delegate { ApplySearchQuery(""); }, false, 24, 11));
+            smRow.Children.Add(smBtns);
+            searchMatchLabel.FontSize = 12;
+            searchMatchLabel.Foreground = Theme.AccentInk;
+            searchMatchLabel.VerticalAlignment = VerticalAlignment.Center;
+            smRow.Children.Add(searchMatchLabel);
+            searchMatchBar.Child = smRow;
+            DockPanel.SetDock(searchMatchBar, Dock.Top);
+            layout.Children.Add(searchMatchBar);
+
             var chatArea = new Grid();
             chatArea.Children.Add(scroll);
             chatArea.Children.Add(scrollDownFloat);
@@ -503,17 +667,19 @@ namespace Xiaosiyou {
             }
 
             Theme.OutfitChanged += OnOutfitChanged;
+            Theme.ThemeChanged += OnThemeChanged;
             chat.UiChanged += OnUiChanged;
             chat.SettingsChanged += OnSettingsChanged;
             SyncPresetButton();
             UpdateSendButton();
             UpdateReadingBar();
+            ApplyReadabilityScale();
             initialLoad = true;
             Sync();
             initialLoad = false;
 
             Loaded += delegate {
-                scroll.ScrollToEnd();
+                if (String.IsNullOrEmpty(activeSearchQuery)) scroll.ScrollToEnd();
                 input.Focus();
             };
         }
@@ -525,6 +691,132 @@ namespace Xiaosiyou {
             sp.Children.Add(ic);
             sp.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
             return sp;
+        }
+
+        void OnThemeChanged() {
+            if (!Dispatcher.CheckAccess()) {
+                Dispatcher.BeginInvoke(new Action(OnThemeChanged));
+                return;
+            }
+            if (rimLine != null) rimLine.Background = Theme.TopRimBrush();
+            dropOverlay.Background = Theme.IsNight
+                ? new SolidColorBrush(Color.FromArgb(205, 27, 25, 24))
+                : new SolidColorBrush(Color.FromArgb(205, 251, 248, 243));
+            if (portraitGlow != null) {
+                portraitGlow.Fill = Theme.RadialGlow(Theme.Accent.Color, Theme.IsNight ? 0.30 : 0.24);
+            }
+            ApplyReadabilityScale();
+            if (!showingWelcome && conversation.Lines.Count > 0) {
+                RebuildTurns(false);
+            }
+        }
+
+        void ApplyReadabilityScale() {
+            double scale = Theme.ReadScale > 0 ? Theme.ReadScale : 1.0;
+            double uiScale = Theme.UiScale;
+            input.FontSize = 14.5 * scale;
+            placeholder.FontSize = 14 * scale;
+            statusText.FontSize = 12.5 * uiScale;
+            statusText.Foreground = statusIsError ? Theme.Danger : (Theme.HighContrast ? Theme.Ink : Theme.Muted);
+            sourceText.FontSize = 12.5 * uiScale;
+            searchMatchLabel.FontSize = 12 * uiScale;
+            sendBtn.FontSize = 13 * uiScale;
+            foreach (var pill in composerPills) pill.FontSize = 12.5 * uiScale;
+        }
+
+        public void ApplySearchQuery(string query) {
+            string next = (query ?? "").Trim();
+            if (String.Equals(activeSearchQuery, next, StringComparison.Ordinal)) return;
+            activeSearchQuery = next;
+            if (activeSearchQuery.Length == 0) {
+                searchMatchBar.Visibility = Visibility.Collapsed;
+                matchIndices.Clear();
+                activeMatchCursor = -1;
+                if (!showingWelcome && conversation.Lines.Count > 0) RebuildTurns(false);
+                return;
+            }
+            RebuildTurns(true);
+        }
+
+        void RebuildTurns(bool jumpToFirstMatch) {
+            if (conversation.Lines.Count == 0) return;
+            if (thinkingCard != null) turns.Children.Remove(thinkingCard);
+            if (streamCard != null) turns.Children.Remove(streamCard);
+            turns.Children.Clear();
+            headAvatars.Clear();
+            renderedLines.Clear();
+            turnViews.Clear();
+            matchIndices.Clear();
+
+            for (int i = 0; i < conversation.Lines.Count; i++) {
+                var line = conversation.Lines[i];
+                bool hit = activeSearchQuery.Length > 0 && (line.content ?? "").IndexOf(activeSearchQuery, StringComparison.OrdinalIgnoreCase) >= 0;
+                if (hit) matchIndices.Add(i);
+                Append(line, i, false);
+                renderedLines.Add(new Line { role = line.role, content = line.content });
+            }
+
+            if (busy) {
+                if (streamCard != null && !turns.Children.Contains(streamCard)) turns.Children.Add(streamCard);
+                else if (streamCard == null && thinkingCard != null && !turns.Children.Contains(thinkingCard)) turns.Children.Add(thinkingCard);
+            }
+
+            if (activeSearchQuery.Length > 0) {
+                searchMatchBar.Visibility = Visibility.Visible;
+                if (matchIndices.Count > 0) {
+                    if (jumpToFirstMatch || activeMatchCursor < 0 || activeMatchCursor >= matchIndices.Count) activeMatchCursor = 0;
+                    UpdateSearchHighlight(true);
+                } else {
+                    activeMatchCursor = -1;
+                    searchMatchLabel.Text = "未在当前对话中找到「" + activeSearchQuery + "」";
+                }
+            }
+        }
+
+        void StepSearchMatch(int delta) {
+            if (matchIndices.Count == 0) return;
+            activeMatchCursor = (activeMatchCursor + delta + matchIndices.Count) % matchIndices.Count;
+            UpdateSearchHighlight(true);
+        }
+
+        void UpdateSearchHighlight(bool scrollToActive) {
+            searchMatchLabel.Text = "匹配「" + activeSearchQuery + "」 · 第 " + (activeMatchCursor + 1) + " / " + matchIndices.Count + " 条";
+            int activeTurnIdx = (activeMatchCursor >= 0 && activeMatchCursor < matchIndices.Count) ? matchIndices[activeMatchCursor] : -1;
+            for (int i = 0; i < turnViews.Count; i++) {
+                var b = turnViews[i] as Border;
+                if (b == null) continue;
+                bool isActive = i == activeTurnIdx;
+                if (isActive) {
+                    b.BorderBrush = Theme.Accent;
+                    b.BorderThickness = new Thickness(1.6);
+                } else {
+                    bool isUser = i < conversation.Lines.Count && conversation.Lines[i].role == "user";
+                    b.BorderBrush = isUser ? Theme.AccentSoftBorder : Theme.Border;
+                    b.BorderThickness = new Thickness(1);
+                }
+            }
+            if (scrollToActive && activeTurnIdx >= 0 && activeTurnIdx < turnViews.Count) {
+                var el = turnViews[activeTurnIdx];
+                Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(delegate {
+                    try { el.BringIntoView(); } catch (Exception) { }
+                }));
+            }
+        }
+
+        async Task OpenExcerptPreview() {
+            if (target == null) {
+                if (lastWindowRead != null) Ui.ShowExcerpt(Host, conversation.WindowTitle, lastWindowRead);
+                else SetStatus("当前没有正在一起看的窗口。", false);
+                return;
+            }
+            try {
+                string title = WindowReader.CurrentTitle(target);
+                var result = await Task.Run(() => WindowReader.ReadDetailed(target, forceOcr.IsChecked == true));
+                lastWindowRead = result;
+                Ui.ShowExcerpt(Host, title, result);
+            } catch (Exception ex) {
+                SetStatus(ex.GetBaseException().Message, true);
+            }
         }
 
         void OnOutfitChanged() {
@@ -859,6 +1151,7 @@ namespace Xiaosiyou {
         public void Removed() {
             removed = true;
             Theme.OutfitChanged -= OnOutfitChanged;
+            Theme.ThemeChanged -= OnThemeChanged;
             chat.UiChanged -= OnUiChanged;
             chat.SettingsChanged -= OnSettingsChanged;
             StopThinking();
@@ -895,16 +1188,7 @@ namespace Xiaosiyou {
                 }
 
                 if (!prefixMatch) {
-                    if (thinkingCard != null) turns.Children.Remove(thinkingCard);
-                    if (streamCard != null) turns.Children.Remove(streamCard);
-                    turns.Children.Clear();
-                    headAvatars.Clear();
-                    renderedLines.Clear();
-                    for (int i = 0; i < conversation.Lines.Count; i++) {
-                        var line = conversation.Lines[i];
-                        Append(line, i, false);
-                        renderedLines.Add(new Line { role = line.role, content = line.content });
-                    }
+                    RebuildTurns(activeSearchQuery.Length > 0);
                 } else if (conversation.Lines.Count > renderedLines.Count) {
                     bool stick = ShouldStickToBottom();
                     if (thinkingCard != null) turns.Children.Remove(thinkingCard);
@@ -914,7 +1198,7 @@ namespace Xiaosiyou {
                         Append(line, i, !initialLoad);
                         renderedLines.Add(new Line { role = line.role, content = line.content });
                     }
-                    if (stick && !initialLoad) scroll.ScrollToEnd();
+                    if (stick && !initialLoad && String.IsNullOrEmpty(activeSearchQuery)) scroll.ScrollToEnd();
                 }
 
                 if (busy) {
@@ -949,10 +1233,10 @@ namespace Xiaosiyou {
                 Background = Theme.Surface,
                 BorderBrush = Theme.Border,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(24, 22, 24, 22),
-                Margin = new Thickness(0, 26, 0, 12),
-                MaxWidth = 440,
+                CornerRadius = new CornerRadius(18),
+                Padding = new Thickness(32, 28, 32, 26),
+                Margin = new Thickness(0, 34, 0, 16),
+                MaxWidth = 468,
                 HorizontalAlignment = HorizontalAlignment.Center
             };
 
@@ -960,28 +1244,29 @@ namespace Xiaosiyou {
 
             var portraitFloat = new TranslateTransform();
             var portraitBox = new Border {
-                Width = 88,
-                Height = 96,
-                CornerRadius = new CornerRadius(16),
+                Width = 92,
+                Height = 100,
+                CornerRadius = new CornerRadius(18),
                 Background = Theme.AccentSoft,
                 BorderBrush = Theme.AccentSoftBorder,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(4),
                 HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                RenderTransform = portraitFloat,
-                Effect = Theme.Shadow(10, 2, 0.14)
+                VerticalAlignment = VerticalAlignment.Center
             };
             var portrait = new Image { Source = Theme.AvatarFull, Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(portrait, BitmapScalingMode.HighQuality);
             fullAvatars.Add(portrait);
             portraitBox.Child = portrait;
 
+            var portraitShadowed = Theme.Shadowed(portraitBox, 12, 3, 0.14);
+            portraitShadowed.RenderTransform = portraitFloat;
+
             // 头像背后垫一层持续呼吸的强调色柔光，立绘本身轻柔悬浮。
             var glowScale = new ScaleTransform(1, 1);
             portraitGlow = new Ellipse {
-                Width = 168,
-                Height = 168,
+                Width = 180,
+                Height = 180,
                 Fill = Theme.RadialGlow(Theme.Accent.Color, Theme.IsNight ? 0.30 : 0.24),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -991,10 +1276,10 @@ namespace Xiaosiyou {
             };
             var portraitStage = new Grid {
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 0, 0, 12)
+                Margin = new Thickness(0, 0, 0, 10)
             };
             portraitStage.Children.Add(portraitGlow);
-            portraitStage.Children.Add(portraitBox);
+            portraitStage.Children.Add(portraitShadowed);
             AmbientEffects.AttachVisibilityLifecycle(portraitStage, delegate {
                 AmbientEffects.PulseOpacity(portraitGlow, 0.65, 1.0, 3.8, 0);
                 AmbientEffects.PulseScale(glowScale, 0.90, 1.10, 3.8, 0);
@@ -1008,19 +1293,40 @@ namespace Xiaosiyou {
             stack.Children.Add(portraitStage);
 
             stack.Children.Add(new TextBlock {
+                Text = "quiet desk companion",
+                FontFamily = Theme.KickerFont,
+                FontStyle = FontStyles.Italic,
+                FontSize = 12.5,
+                Foreground = Theme.AccentInk,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 3)
+            });
+
+            stack.Children.Add(new TextBlock {
                 Text = "嗨，我是小丝侑",
-                FontSize = 18,
+                FontFamily = Theme.SerifFont,
+                FontSize = 23,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
                 HorizontalAlignment = HorizontalAlignment.Center
             });
+
+            stack.Children.Add(new Border {
+                Width = 44,
+                Height = 1.5,
+                CornerRadius = new CornerRadius(1),
+                Background = Theme.AccentSoftBorder,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 10, 0, 10)
+            });
+
             stack.Children.Add(new TextBlock {
                 Text = "住在桌面上的小伙伴 · 陪你看文档、写代码或聊聊天",
                 FontSize = 13,
                 Foreground = Theme.Muted,
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 5, 0, 14)
+                Margin = new Thickness(0, 0, 0, 16)
             });
 
             if (String.IsNullOrEmpty(chat.Settings.Text.ProtectedKey)) {
@@ -1029,7 +1335,7 @@ namespace Xiaosiyou {
                     Sync();
                 }, true);
                 setupBtn.HorizontalAlignment = HorizontalAlignment.Center;
-                setupBtn.Margin = new Thickness(0, 0, 0, 12);
+                setupBtn.Margin = new Thickness(0, 0, 0, 14);
                 stack.Children.Add(setupBtn);
             }
 
@@ -1047,17 +1353,18 @@ namespace Xiaosiyou {
                     }
                 }),
                 QuickChip("跳一下", async delegate { await Send(false, "跳一下"); }),
-                QuickChip("吃块糕点", async delegate { await Send(false, "吃块糕点"); })
+                QuickChip("吃块糕点", async delegate { await Send(false, "吃块糕点"); }),
+                QuickChip("功能速查", delegate { Ui.ShowGuide(Host); })
             };
             for (int i = 0; i < chips.Length; i++) {
-                AmbientEffects.AnimateFadeSlideIn(chips[i], 8, 0.26, 0.08 + i * 0.045);
+                AmbientEffects.AnimateExpoIn(chips[i], 8, 0.34, 0.08 + i * 0.05);
                 quickRow.Children.Add(chips[i]);
             }
 
             stack.Children.Add(quickRow);
             wrap.Child = stack;
-            var card = Theme.Shadowed(wrap, 22, 4, 0.12);
-            AmbientEffects.AnimateFadeSlideIn(card, 12, 0.30, 0);
+            var card = Theme.Shadowed(wrap, 26, 5, 0.11);
+            AmbientEffects.AnimateExpoIn(card, 14, 0.42, 0);
             return card;
         }
 
@@ -1187,6 +1494,7 @@ namespace Xiaosiyou {
                 sourceText.Text = "一起看 · " + target.Title;
                 forceOcr.Visibility = Visibility.Visible;
                 forceOcr.IsEnabled = true;
+                viewExcerptBtn.Visibility = Visibility.Visible;
                 resumeBtn.Visibility = Visibility.Collapsed;
                 switchWinBtn.Content = "切换";
                 if (!wasVisible) AmbientEffects.AnimateFadeSlideIn(readingBar, 6, 0.18, 0);
@@ -1196,12 +1504,14 @@ namespace Xiaosiyou {
                 sourceText.Text = "已暂停 · " + conversation.WindowTitle;
                 forceOcr.Visibility = Visibility.Collapsed;
                 forceOcr.IsEnabled = false;
+                viewExcerptBtn.Visibility = lastWindowRead != null ? Visibility.Visible : Visibility.Collapsed;
                 resumeBtn.Visibility = Visibility.Visible;
                 switchWinBtn.Content = "重选";
                 if (!wasVisible) AmbientEffects.AnimateFadeSlideIn(readingBar, 6, 0.18, 0);
             } else {
                 readingBar.Visibility = Visibility.Collapsed;
                 forceOcr.IsEnabled = false;
+                viewExcerptBtn.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -1212,8 +1522,9 @@ namespace Xiaosiyou {
                 return;
             }
             bool wasVisible = statusBanner.Visibility == Visibility.Visible;
+            statusIsError = isError;
             statusText.Text = message;
-            statusText.Foreground = isError ? Theme.Danger : Theme.Muted;
+            statusText.Foreground = isError ? Theme.Danger : (Theme.HighContrast ? Theme.Ink : Theme.Muted);
             statusBanner.Background = isError ? Theme.DangerSoft : Theme.Sidebar;
             statusBanner.BorderBrush = isError ? Theme.Danger : Theme.Border;
             statusBanner.Visibility = Visibility.Visible;

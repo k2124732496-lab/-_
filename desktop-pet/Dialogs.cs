@@ -80,7 +80,8 @@ namespace Xiaosiyou {
 
             topRow.Children.Add(new TextBlock {
                 Text = title,
-                FontSize = 14,
+                FontFamily = Theme.SerifFont,
+                FontSize = 15,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
                 VerticalAlignment = VerticalAlignment.Center
@@ -405,7 +406,8 @@ namespace Xiaosiyou {
             var textStack = new StackPanel();
             textStack.Children.Add(new TextBlock {
                 Text = "文字对话",
-                FontSize = 15,
+                FontFamily = Theme.SerifFont,
+                FontSize = 15.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
                 Margin = new Thickness(0, 0, 0, 8)
@@ -477,12 +479,16 @@ namespace Xiaosiyou {
                     presetPills.Children.Add(pill);
                 }
 
+                var addRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var plusIc = Theme.Icon("plus", 11, Theme.Muted);
+                plusIc.Margin = new Thickness(0, 0, 4, 0);
+                addRow.Children.Add(plusIc);
+                addRow.Children.Add(new TextBlock { Text = "新增", FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
                 var addPreset = new Button {
-                    Content = "＋ 新增",
+                    Content = addRow,
                     Style = Theme.StyleOf("GhostButtonStyle"),
                     Padding = new Thickness(8, 4, 8, 4),
-                    Margin = new Thickness(0, 2, 0, 2),
-                    FontSize = 12
+                    Margin = new Thickness(0, 2, 0, 2)
                 };
                 addPreset.Click += delegate {
                     saveActiveDraft();
@@ -546,8 +552,9 @@ namespace Xiaosiyou {
             };
             var habitStack = new StackPanel();
             habitStack.Children.Add(new TextBlock {
-                Text = "交互习惯",
-                FontSize = 14,
+                Text = "交互与阅读",
+                FontFamily = Theme.SerifFont,
+                FontSize = 15,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
                 Margin = new Thickness(0, 0, 0, 8)
@@ -555,10 +562,46 @@ namespace Xiaosiyou {
             var enterCheck = new CheckBox {
                 Content = "按 Enter 直接发送消息（Shift+Enter 换行）",
                 IsChecked = chat.Ui.EnterToSend,
-                Style = Theme.StyleOf("PillCheckBoxStyle"),
-                HorizontalAlignment = HorizontalAlignment.Left
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 10)
             };
             habitStack.Children.Add(enterCheck);
+
+            habitStack.Children.Add(FieldLabel("默认阅读字号"));
+            int selectedFontScale = Math.Max(0, Math.Min(2, chat.Ui.FontScale));
+            var scaleRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            string[] scaleLabels = { "标准", "大号", "特大" };
+            var scaleBtns = new List<Button>();
+            Action syncScaleBtns = delegate {
+                for (int i = 0; i < scaleBtns.Count; i++) {
+                    bool active = i == selectedFontScale;
+                    scaleBtns[i].Background = active ? Theme.AccentSoft : Theme.Paper;
+                    scaleBtns[i].BorderBrush = active ? Theme.AccentSoftBorder : Theme.Border;
+                    scaleBtns[i].Foreground = active ? Theme.AccentInk : Theme.Ink;
+                    scaleBtns[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                }
+            };
+            for (int i = 0; i < scaleLabels.Length; i++) {
+                int lv = i;
+                var sb = new Button {
+                    Content = scaleLabels[i],
+                    Style = Theme.StyleOf("PillButtonStyle"),
+                    Padding = new Thickness(12, 4, 12, 4),
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                sb.Click += delegate { selectedFontScale = lv; syncScaleBtns(); };
+                scaleBtns.Add(sb);
+                scaleRow.Children.Add(sb);
+            }
+            syncScaleBtns();
+            habitStack.Children.Add(scaleRow);
+
+            var contrastCheck = new CheckBox {
+                Content = "高对比度模式（加深正文与边框，阅读更清晰）",
+                IsChecked = chat.Ui.HighContrast,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            habitStack.Children.Add(contrastCheck);
             habitCard.Child = habitStack;
             panel.Children.Add(habitCard);
 
@@ -604,7 +647,10 @@ namespace Xiaosiyou {
                     chat.Save("settings", next);
                     chat.Settings = next;
                     chat.Ui.EnterToSend = enterCheck.IsChecked == true;
+                    chat.Ui.FontScale = selectedFontScale;
+                    chat.Ui.HighContrast = contrastCheck.IsChecked == true;
                     chat.SaveUi();
+                    Theme.ApplyReadability(selectedFontScale, chat.Ui.HighContrast);
                     chat.NotifySettingsChanged();
                     dialog.DialogResult = true;
                 } catch (Exception ex) {
@@ -719,6 +765,7 @@ namespace Xiaosiyou {
             var minutesBox = new TextBox {
                 Text = Math.Max(1, Math.Min(180, defaultMinutes)).ToString(),
                 Width = 68,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
             int[] presets = { 15, 25, 45, 60 };
@@ -752,13 +799,21 @@ namespace Xiaosiyou {
             presetRow.Children.Add(minutesBox);
             panel.Children.Add(presetRow);
 
-            var breaks = new StackPanel { Orientation = Orientation.Horizontal };
-            var shortBox = new TextBox { Width = 56, Text = (preferences.ShortBreak > 0 ? preferences.ShortBreak : 5).ToString() };
-            var longBox = new TextBox { Width = 56, Text = (preferences.LongBreak > 0 ? preferences.LongBreak : 15).ToString() };
-            breaks.Children.Add(FieldLabel("短休息（分）"));
-            breaks.Children.Add(shortBox);
-            breaks.Children.Add(FieldLabel("   每 4 轮长休息（分）"));
-            breaks.Children.Add(longBox);
+            var breaks = new Grid { Margin = new Thickness(0, 4, 0, 2) };
+            breaks.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            breaks.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var shortBox = new TextBox { Text = (preferences.ShortBreak > 0 ? preferences.ShortBreak : 5).ToString() };
+            var longBox = new TextBox { Text = (preferences.LongBreak > 0 ? preferences.LongBreak : 15).ToString() };
+            var shortCol = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
+            shortCol.Children.Add(FieldLabel("短休息（分钟）"));
+            shortCol.Children.Add(shortBox);
+            Grid.SetColumn(shortCol, 0);
+            breaks.Children.Add(shortCol);
+            var longCol = new StackPanel { Margin = new Thickness(6, 0, 0, 0) };
+            longCol.Children.Add(FieldLabel("每 4 轮长休息（分钟）"));
+            longCol.Children.Add(longBox);
+            Grid.SetColumn(longCol, 1);
+            breaks.Children.Add(longCol);
             panel.Children.Add(breaks);
             panel.Children.Add(MutedLabel("自动循环，直到手动暂停或结束。每轮沿用目标和巡检设置，休息期间不巡检。"));
             panel.Children.Add(FieldLabel("专注目标（选填）"));
@@ -916,6 +971,159 @@ namespace Xiaosiyou {
             panel.Children.Add(actions);
 
             return dialog.ShowDialog() == true;
+        }
+
+        public static void ShowExcerpt(Window owner, string windowTitle, WindowReadResult result) {
+            var panel = new StackPanel();
+            var dialog = Dialog(owner, "已读取窗口原文", 540, panel);
+            string badgeText = result.UsedOcr
+                ? "来源：本地 OCR 识别 · 共 " + result.LineCount + " 行（换行与排版可能存在误差，请以原窗口为准）"
+                : "来源：UI 正文直读 · 共 " + result.LineCount + " 行（保留原窗口换行）";
+            panel.Children.Add(new Border {
+                Background = result.UsedOcr ? Theme.DangerSoft : Theme.AccentSoft,
+                BorderBrush = result.UsedOcr ? Theme.Danger : Theme.AccentSoftBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = new TextBlock {
+                    Text = badgeText,
+                    FontSize = 12,
+                    Foreground = result.UsedOcr ? Theme.Danger : Theme.AccentInk,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            });
+            panel.Children.Add(MutedLabel("窗口：" + (String.IsNullOrWhiteSpace(windowTitle) ? "当前陪读窗口" : windowTitle)));
+
+            var numbered = new System.Text.StringBuilder();
+            string[] lines = (result.Text ?? "").Split('\n');
+            for (int i = 0; i < lines.Length; i++) {
+                numbered.Append((i + 1).ToString("00"));
+                numbered.Append(" │ ");
+                numbered.AppendLine(lines[i]);
+            }
+            panel.Children.Add(new TextBox {
+                Text = numbered.ToString().TrimEnd('\r', '\n'),
+                IsReadOnly = true,
+                FontFamily = Theme.MonoFont,
+                FontSize = 12.5 * Theme.ReadScale,
+                TextWrapping = TextWrapping.NoWrap,
+                MaxHeight = 360,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+            });
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            actions.Children.Add(Button("复制原文", delegate { MarkdownView.CopyText(result.Text ?? ""); }));
+            var close = Button("关闭", delegate { dialog.DialogResult = true; }, true);
+            close.Margin = new Thickness(6, 2, 0, 2);
+            actions.Children.Add(close);
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        public static void PreviewImage(Window owner, string fullPath, string caption) {
+            var panel = new StackPanel();
+            var dialog = Dialog(owner, "查看历史截图", 720, panel);
+            if (!String.IsNullOrWhiteSpace(caption)) {
+                panel.Children.Add(new Border {
+                    Background = Theme.Sidebar,
+                    BorderBrush = Theme.Border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(10, 5, 10, 5),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 0, 0, 10),
+                    Child = new TextBlock { Text = caption, FontSize = 12.5, Foreground = Theme.Ink }
+                });
+            }
+            var bmp = new BitmapImage();
+            using (var ms = new MemoryStream(File.ReadAllBytes(fullPath))) {
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+            }
+            var img = new Image { Source = bmp, MaxHeight = 460, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            panel.Children.Add(new Border {
+                Background = Theme.CodeBg,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(6),
+                Margin = new Thickness(0, 0, 0, 12),
+                Child = img
+            });
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            actions.Children.Add(Button("打开所在目录", delegate {
+                try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + fullPath + "\""); } catch (Exception) { }
+            }));
+            var close = Button("关闭", delegate { dialog.DialogResult = true; }, true);
+            close.Margin = new Thickness(6, 2, 0, 2);
+            actions.Children.Add(close);
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        public static void ShowGuide(Window owner) {
+            var panel = new StackPanel();
+            var dialog = Dialog(owner, "小丝侑功能速查", 540, panel);
+            panel.Children.Add(new TextBlock {
+                Text = "quick guide · controls & shortcuts",
+                FontFamily = Theme.KickerFont,
+                FontStyle = FontStyles.Italic,
+                FontSize = 11.5,
+                Foreground = Theme.AccentInk,
+                Margin = new Thickness(0, 0, 0, 2)
+            });
+            panel.Children.Add(MutedLabel("点击输入框下方按钮即可调用对应功能；聊天记录里也保留了缩略图与窗口原文回查入口。"));
+
+            AddGuideRow(panel, "sparkle", "深入思考", "勾选后开启模型深度推理，回复顶部会保留可折叠的「已思考 X.X 秒」过程。");
+            AddGuideRow(panel, "window", "一起看 / 查看原文", "选定记事本、浏览器或 PDF 后提问会读取正文；陪读条点「查看原文」可核对真实行数与来源（UI 直读 / 本地 OCR）。");
+            AddGuideRow(panel, "camera", "看图（含粘贴/拖拽）", "点击框选屏幕区域或截取陪读窗口，也支持 Ctrl+V 粘贴截图和拖入文件；发送后的缩略图会保留在消息里，点击可放大。");
+            AddGuideRow(panel, "smile", "动作", "打开表情与动作面板立即让桌宠表演，或直接发送「跳一下」「伸懒腰」「吃块糕点」「玩道具」。");
+            AddGuideRow(panel, "slash", "短语（含 /润色）", "快速插入 /总结当前窗口、/解释代码、/润色（支持 /润色 正式、/润色 简洁）。示例：/润色 简洁 这段话有点啰嗦…");
+            AddGuideRow(panel, "terminal", "电脑助手", "输入任务 → 点「电脑助手」→ 选工作目录 →「生成计划」→ 核对后「授权并加入队列」。结束后任务报告会自动置前显示。");
+            AddGuideRow(panel, "search", "顶栏与快捷键", "图钉切换聊天窗置顶（默认不遮挡其他窗口）；「Aa」切换大号/特大字号与高对比度；Ctrl+F 搜索并高亮跳转；Alt+Space 呼出/隐藏聊天窗；Ctrl+Alt+Esc 电脑助手急停。");
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            actions.Children.Add(Button("知道了", delegate { dialog.DialogResult = true; }, true));
+            panel.Children.Add(actions);
+            dialog.ShowDialog();
+        }
+
+        static void AddGuideRow(StackPanel parent, string iconName, string title, string desc) {
+            var card = new Border {
+                Background = Theme.Surface,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var iconBox = new Border {
+                Width = 28,
+                Height = 28,
+                CornerRadius = new CornerRadius(7),
+                Background = Theme.AccentSoft,
+                Margin = new Thickness(0, 1, 10, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = Theme.Icon(iconName, 14, Theme.AccentInk)
+            };
+            Grid.SetColumn(iconBox, 0);
+            grid.Children.Add(iconBox);
+            var textCol = new StackPanel();
+            textCol.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Theme.Ink });
+            textCol.Children.Add(new TextBlock { Text = desc, FontSize = 12, Foreground = Theme.Muted, TextWrapping = TextWrapping.Wrap, LineHeight = 18, Margin = new Thickness(0, 2, 0, 0) });
+            Grid.SetColumn(textCol, 1);
+            grid.Children.Add(textCol);
+            card.Child = grid;
+            parent.Children.Add(card);
         }
     }
 }

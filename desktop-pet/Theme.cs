@@ -16,32 +16,35 @@ using System.Windows.Threading;
 
 namespace Xiaosiyou {
     static partial class Theme {
-        public static readonly SolidColorBrush Paper = MakeBrush("#FAF6F0");
-        public static readonly SolidColorBrush Sidebar = MakeBrush("#F3ECE2");
+        public static readonly SolidColorBrush Paper = MakeBrush("#FBF8F3");
+        public static readonly SolidColorBrush Sidebar = MakeBrush("#F2EDE4");
         public static readonly SolidColorBrush Surface = MakeBrush("#FFFFFF");
-        public static readonly SolidColorBrush CodeBg = MakeBrush("#F4EFE6");
-        public static readonly SolidColorBrush Border = MakeBrush("#E6DDD0");
-        public static readonly SolidColorBrush BorderStrong = MakeBrush("#D2C5B4");
-        public static readonly SolidColorBrush Ink = MakeBrush("#2E2623");
-        public static readonly SolidColorBrush Muted = MakeBrush("#6E615B");
-        public static readonly SolidColorBrush Hover = MakeBrush("#EAE0D3");
-        public static readonly SolidColorBrush Danger = MakeBrush("#C43E32");
+        public static readonly SolidColorBrush CodeBg = MakeBrush("#F5F0E8");
+        public static readonly SolidColorBrush Border = MakeBrush("#E3DBCF");
+        public static readonly SolidColorBrush BorderStrong = MakeBrush("#CEC3B3");
+        public static readonly SolidColorBrush Ink = MakeBrush("#26201D");
+        public static readonly SolidColorBrush Muted = MakeBrush("#6C5F58");
+        public static readonly SolidColorBrush Hover = MakeBrush("#EAE2D6");
+        public static readonly SolidColorBrush Danger = MakeBrush("#C03B2F");
         public static readonly SolidColorBrush DangerSoft = MakeBrush("#FCEEEB");
 
-        public static readonly SolidColorBrush Accent = MakeBrush("#C85A40");
-        public static readonly SolidColorBrush AccentHover = MakeBrush("#B54E35");
-        public static readonly SolidColorBrush AccentPressed = MakeBrush("#9E422C");
-        public static readonly SolidColorBrush AccentSoft = MakeBrush("#FCEBE5");
-        public static readonly SolidColorBrush AccentSoftBorder = MakeBrush("#F2CEC2");
-        public static readonly SolidColorBrush AccentInk = MakeBrush("#9E422C");
+        public static readonly SolidColorBrush Accent = MakeBrush("#C4553B");
+        public static readonly SolidColorBrush AccentHover = MakeBrush("#B04830");
+        public static readonly SolidColorBrush AccentPressed = MakeBrush("#983D28");
+        public static readonly SolidColorBrush AccentSoft = MakeBrush("#FBEBE5");
+        public static readonly SolidColorBrush AccentSoftBorder = MakeBrush("#F0CCC0");
+        public static readonly SolidColorBrush AccentInk = MakeBrush("#983D28");
 
         // 选项栏（右键菜单 / 设置与记录下拉）专用底色，比纯白更贴近书笺纸面。
-        public static readonly SolidColorBrush Menu = MakeBrush("#FFFCF7");
-        public static readonly SolidColorBrush MenuBorder = MakeBrush("#DCCFBD");
-        public static readonly SolidColorBrush DangerPressed = MakeBrush("#F7DCD6");
+        public static readonly SolidColorBrush Menu = MakeBrush("#FFFDF9");
+        public static readonly SolidColorBrush MenuBorder = MakeBrush("#DAD0C0");
+        public static readonly SolidColorBrush DangerPressed = MakeBrush("#F6DBD4");
 
-        public static readonly FontFamily UiFont = new FontFamily("Microsoft YaHei UI");
-        public static readonly FontFamily MonoFont = new FontFamily("Consolas, Microsoft YaHei UI");
+        // 编辑器级离线字体栈：衬线标题 + 现代无衬线正文 + 等宽数字/代码。
+        public static readonly FontFamily SerifFont = new FontFamily("Georgia, Noto Serif SC, Source Han Serif SC, Microsoft YaHei UI");
+        public static readonly FontFamily KickerFont = new FontFamily("Garamond, Georgia, Noto Serif SC, Microsoft YaHei UI");
+        public static readonly FontFamily UiFont = new FontFamily("Segoe UI Variable Text, Noto Sans SC, Microsoft YaHei UI");
+        public static readonly FontFamily MonoFont = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
 
         public static ImageSource AvatarHead { get; private set; }
         public static ImageSource AvatarFull { get; private set; }
@@ -65,6 +68,12 @@ namespace Xiaosiyou {
 
         public static string ModeSetting { get; private set; }
         public static bool IsNight { get; private set; }
+        public static int FontScaleLevel { get; private set; }
+        public static double ReadScale { get; private set; }
+        public static double UiScale {
+            get { return ReadScale > 1.0 ? (1.0 + (ReadScale - 1.0) * 0.55) : 1.0; }
+        }
+        public static bool HighContrast { get; private set; }
         public static event Action ThemeChanged;
 
         static bool initialized;
@@ -75,6 +84,8 @@ namespace Xiaosiyou {
         static Theme() {
             CurrentOutfit = "original";
             ModeSetting = "auto";
+            FontScaleLevel = 0;
+            ReadScale = 1.0;
         }
 
         static SolidColorBrush MakeBrush(string hex) {
@@ -140,6 +151,17 @@ namespace Xiaosiyou {
             if (initialized && Application.Current != null) RefreshResources(Application.Current);
             if (ThemeChanged != null) ThemeChanged();
             if (OutfitChanged != null) OutfitChanged();
+        }
+
+        public static void ApplyReadability(int fontScaleLevel, bool highContrast) {
+            int level = Math.Max(0, Math.Min(2, fontScaleLevel));
+            FontScaleLevel = level;
+            ReadScale = level == 0 ? 1.0 : (level == 1 ? 1.14 : 1.28);
+            HighContrast = highContrast;
+            ApplyPalette(IsNight);
+            ApplyAccent(CurrentOutfit);
+            if (initialized && Application.Current != null) RefreshResources(Application.Current);
+            if (ThemeChanged != null) ThemeChanged();
         }
 
         public static string CycleMode() {

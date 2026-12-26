@@ -189,6 +189,137 @@ namespace Xiaosiyou {
             });
         }
 
+        // 展廊级缓出入场：前段干脆、尾段缓慢落定，适合首屏与章节卡片错落显现。
+        public static void AnimateExpoIn(FrameworkElement el, double fromY, double durationSec, double delaySec) {
+            if (el == null) return;
+            var tt = EnsureTranslate(el);
+            var dur = new Duration(TimeSpan.FromSeconds(durationSec));
+            var begin = TimeSpan.FromSeconds(delaySec);
+            var ease = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 };
+
+            el.Opacity = 0;
+            tt.Y = fromY;
+
+            el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) {
+                BeginTime = begin,
+                EasingFunction = ease
+            });
+            tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(fromY, 0, dur) {
+                BeginTime = begin,
+                EasingFunction = ease
+            });
+        }
+
+        // 宽屏编辑栏页边细线装饰：单侧留白不足 88px 时自动隐藏，不抢文字视线。
+        public static FrameworkElement CreateEditorialGutters(double contentMaxWidth) {
+            var layer = new Grid { IsHitTestVisible = false, ClipToBounds = true };
+            var leftRail = new Canvas { Width = 72, HorizontalAlignment = HorizontalAlignment.Left, IsHitTestVisible = false };
+            var rightRail = new Canvas { Width = 72, HorizontalAlignment = HorizontalAlignment.Right, IsHitTestVisible = false };
+            layer.Children.Add(leftRail);
+            layer.Children.Add(rightRail);
+
+            Action rebuild = delegate {
+                leftRail.Children.Clear();
+                rightRail.Children.Clear();
+                double w = layer.ActualWidth;
+                double h = layer.ActualHeight;
+                double gutter = (w - contentMaxWidth) * 0.5;
+                if (gutter < 88 || h < 240) {
+                    layer.Opacity = 0;
+                    return;
+                }
+                layer.Opacity = 1;
+                double railXLeft = Math.Max(18, Math.Min(gutter * 0.52, 46));
+                double railXRight = Math.Max(18, Math.Min(gutter * 0.52, 46));
+                Brush lineBrush = Theme.Solid(Color.FromArgb(Theme.IsNight ? (byte)46 : (byte)54, Theme.BorderStrong.Color.R, Theme.BorderStrong.Color.G, Theme.BorderStrong.Color.B));
+                Brush accentBrush = Theme.Solid(Color.FromArgb(Theme.IsNight ? (byte)70 : (byte)64, Theme.Accent.Color.R, Theme.Accent.Color.G, Theme.Accent.Color.B));
+
+                BuildGutterOrnament(leftRail, railXLeft, h, true, lineBrush, accentBrush);
+                BuildGutterOrnament(rightRail, 72 - railXRight, h, false, lineBrush, accentBrush);
+            };
+
+            bool hooked = false;
+            layer.SizeChanged += delegate { rebuild(); };
+            layer.Loaded += delegate {
+                rebuild();
+                if (!hooked) {
+                    Theme.ThemeChanged += rebuild;
+                    Theme.OutfitChanged += rebuild;
+                    hooked = true;
+                }
+            };
+            layer.Unloaded += delegate {
+                if (hooked) {
+                    Theme.ThemeChanged -= rebuild;
+                    Theme.OutfitChanged -= rebuild;
+                    hooked = false;
+                }
+            };
+            return layer;
+        }
+
+        static void BuildGutterOrnament(Canvas canvas, double anchorX, double height, bool isLeft, Brush lineBrush, Brush accentBrush) {
+            double topY = 56;
+            double bottomY = Math.Max(topY + 120, height - 36);
+            double dir = isLeft ? 1 : -1;
+
+            // 细长竖向脊线
+            var stem = new System.Windows.Shapes.Line {
+                X1 = anchorX, Y1 = topY, X2 = anchorX, Y2 = bottomY,
+                Stroke = lineBrush, StrokeThickness = 1,
+                IsHitTestVisible = false
+            };
+            canvas.Children.Add(stem);
+
+            // 沿脊线锚定错落叶芽（日间）或刻度星标（夜间）
+            int steps = Math.Max(3, Math.Min(7, (int)((bottomY - topY) / 96)));
+            for (int i = 0; i < steps; i++) {
+                double t = (i + 0.5) / steps;
+                double y = topY + (bottomY - topY) * t;
+                double side = ((i + (isLeft ? 0 : 1)) % 2 == 0 ? 1 : -1) * dir;
+                if (Theme.IsNight) {
+                    var tick = new System.Windows.Shapes.Line {
+                        X1 = anchorX - 4 * dir, Y1 = y, X2 = anchorX + (side > 0 ? 10 : 6) * side, Y2 = y,
+                        Stroke = i % 2 == 0 ? accentBrush : lineBrush, StrokeThickness = 1
+                    };
+                    canvas.Children.Add(tick);
+                    if (i % 2 == 0) {
+                        var star = new Polygon {
+                            Fill = accentBrush,
+                            Points = new PointCollection {
+                                new Point(anchorX, y - 3.5),
+                                new Point(anchorX + 3.5, y),
+                                new Point(anchorX, y + 3.5),
+                                new Point(anchorX - 3.5, y)
+                            }
+                        };
+                        canvas.Children.Add(star);
+                    }
+                } else {
+                    string leafData = side > 0
+                        ? "M0,0 C6,-3 12,-9 14,-15 C8,-13 2,-7 0,0 Z"
+                        : "M0,0 C-6,-3 -12,-9 -14,-15 C-8,-13 -2,-7 0,0 Z";
+                    var leaf = new System.Windows.Shapes.Path {
+                        Data = Geometry.Parse(leafData),
+                        Stroke = accentBrush,
+                        StrokeThickness = 1,
+                        Fill = Theme.Solid(Color.FromArgb(22, Theme.Accent.Color.R, Theme.Accent.Color.G, Theme.Accent.Color.B)),
+                        RenderTransform = new TranslateTransform(anchorX, y)
+                    };
+                    canvas.Children.Add(leaf);
+                }
+            }
+
+            // 底部锚点菱形收口
+            var cap = new Ellipse {
+                Width = 5, Height = 5, Fill = accentBrush,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(cap, anchorX - 2.5);
+            Canvas.SetTop(cap, bottomY - 2.5);
+            canvas.Children.Add(cap);
+        }
+
         public static void PulseOpacity(UIElement el, double from, double to, double periodSec, double delaySec) {
             el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(from, to, new Duration(TimeSpan.FromSeconds(periodSec))) {
                 BeginTime = TimeSpan.FromSeconds(delaySec),

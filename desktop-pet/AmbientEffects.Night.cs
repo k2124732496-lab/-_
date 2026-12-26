@@ -47,10 +47,10 @@ namespace Xiaosiyou {
         static FrameworkElement BuildJellyfishLayer() {
             var layer = new Canvas { IsHitTestVisible = false };
 
-            double[] xs = { 0.16, 0.80 };
+            double[] xs = { 0.065, 0.87 };
             double[] ys = { 0.62, 0.34 };
-            double[] sizes = { 1.05, 0.78 };
-            double[] alphas = { 0.13, 0.10 };
+            double[] sizes = { 1.0, 0.78 };
+            double[] alphas = { 0.10, 0.09 };
             Color[] tints = { Theme.ParseColor("#B8CEFC"), Theme.ParseColor("#D0C2FA") };
 
             var holders = new Grid[2];
