@@ -1085,7 +1085,7 @@ namespace Xiaosiyou {
             AddGuideRow(panel, "camera", "看图（含粘贴/拖拽）", "点击框选屏幕区域或截取陪读窗口，也支持 Ctrl+V 粘贴截图和拖入文件；发送后的缩略图会保留在消息里，点击可放大。");
             AddGuideRow(panel, "smile", "动作", "打开表情与动作面板立即让桌宠表演，或直接发送「跳一下」「伸懒腰」「吃块糕点」「玩道具」。");
             AddGuideRow(panel, "slash", "短语（含 /润色）", "快速插入 /总结当前窗口、/解释代码、/润色（支持 /润色 正式、/润色 简洁）。示例：/润色 简洁 这段话有点啰嗦…");
-            AddGuideRow(panel, "terminal", "电脑助手", "输入任务 → 点「电脑助手」→ 选工作目录 →「生成计划」→ 核对后「授权并加入队列」。结束后任务报告会自动置前显示。");
+            AddGuideRow(panel, "terminal", "电脑助手与 ADMIN 模式", "普通模式：输入任务 → 点「电脑助手」→ 选工作目录 →「生成计划」→ 核对后「授权并加入队列」。右侧「ADMIN」开关按对话独立仅存内存，开启后新任务可直接「执行（ADMIN）」入队，支持应用发现、跨窗、跨目录指定文件和可验证 PowerShell/Git Bash 命令；外发、发布、永删、付款仍必经逐次确认。Ctrl+Alt+D 单独关闭本对话 ADMIN，Ctrl+Alt+Esc 全部急停。");
             AddGuideRow(panel, "search", "顶栏与快捷键", "图钉切换聊天窗置顶（默认不遮挡其他窗口）；「Aa」切换大号/特大字号与高对比度；Ctrl+F 搜索并高亮跳转；Alt+Space 呼出/隐藏聊天窗；Ctrl+Alt+Esc 电脑助手急停。");
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };

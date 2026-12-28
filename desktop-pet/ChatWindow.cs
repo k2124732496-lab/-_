@@ -129,6 +129,7 @@ namespace Xiaosiyou {
         string attachedFileName;
 
         readonly CheckBox deep = new CheckBox();
+        readonly CheckBox adminToggle = new CheckBox();
         readonly Button watchBtn, visionBtn, gestureBtn, presetBtn, sendBtn;
         readonly List<Control> composerPills = new List<Control>();
         bool statusIsError;
@@ -568,13 +569,24 @@ namespace Xiaosiyou {
                 Padding = new Thickness(9, 4, 9, 4),
                 FontSize = 12.5,
                 Margin = new Thickness(0, 2, 5, 2),
-                ToolTip = "写下任务后点此：先生成计划，核对授权后执行（结束后报告自动置前）"
+                ToolTip = "写下任务后点此：普通模式先生成计划再授权；开启 ADMIN 后可直接执行入队"
             };
             assistant.Click += delegate {
+                AssistantDesk.ActiveConversationId = conversation.Id;
                 AssistantDesk.Open(Window.GetWindow(this), chat, conversation, input.Text);
             };
             composerPills.Add(assistant);
             pills.Children.Add(assistant);
+
+            adminToggle.Content = PillLabel("alert", "ADMIN", Theme.Ink);
+            adminToggle.Style = Theme.StyleOf("PillCheckBoxStyle");
+            adminToggle.Padding = new Thickness(9, 4, 9, 4);
+            adminToggle.FontSize = 12.5;
+            adminToggle.Margin = new Thickness(0, 2, 5, 2);
+            adminToggle.ToolTip = "本对话独立的内存级 ADMIN 开关：开启后新入队的电脑助手任务可自主操作，外发/发布/永删/付款仍逐次确认";
+            adminToggle.Click += OnAdminToggleClick;
+            composerPills.Add(adminToggle);
+            pills.Children.Add(adminToggle);
 
             var presetRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             presetLabel.FontFamily = Theme.MonoFont;
@@ -670,7 +682,9 @@ namespace Xiaosiyou {
             Theme.ThemeChanged += OnThemeChanged;
             chat.UiChanged += OnUiChanged;
             chat.SettingsChanged += OnSettingsChanged;
+            AdminSessions.Changed += OnAdminSessionChanged;
             SyncPresetButton();
+            SyncAdminToggle();
             UpdateSendButton();
             UpdateReadingBar();
             ApplyReadabilityScale();
@@ -679,6 +693,8 @@ namespace Xiaosiyou {
             initialLoad = false;
 
             Loaded += delegate {
+                AssistantDesk.ActiveConversationId = conversation.Id;
+                SyncAdminToggle();
                 if (String.IsNullOrEmpty(activeSearchQuery)) scroll.ScrollToEnd();
                 input.Focus();
             };
@@ -1148,12 +1164,61 @@ namespace Xiaosiyou {
             attachmentBar.Visibility = Visibility.Collapsed;
         }
 
+        void OnAdminToggleClick(object sender, RoutedEventArgs e) {
+            AssistantDesk.ActiveConversationId = conversation.Id;
+            bool wantOn = adminToggle.IsChecked == true;
+            if (wantOn) {
+                // 先恢复未勾选状态，用户确认完整权限与风险说明后再写入内存授权。
+                adminToggle.IsChecked = false;
+                string disclosure = AdminSessions.BuildDisclosureText(chat, AssistantDesk.AdminOffShortcut, AssistantDesk.EmergencyShortcut);
+                if (!Ui.Confirm(Host, "开启本对话 ADMIN 模式", disclosure, "确认开启 ADMIN", true)) {
+                    SyncAdminToggle();
+                    return;
+                }
+                AdminSessions.Enable(conversation.Id);
+                SyncAdminToggle();
+                ShowTransientStatus("本对话已开启 ADMIN（仅内存，关闭或急停即撤销）。");
+            } else {
+                AssistantDesk.RevokeConversationAdmin(conversation.Id, "对话开关关闭");
+                SyncAdminToggle();
+                ShowTransientStatus("已关闭本对话 ADMIN，相关未完成任务已永久降级为普通流程。");
+            }
+        }
+
+        void OnAdminSessionChanged(string changedConversationId) {
+            if (changedConversationId != null && !String.Equals(changedConversationId, conversation.Id, StringComparison.Ordinal)) return;
+            if (!Dispatcher.CheckAccess()) {
+                Dispatcher.BeginInvoke(new Action(SyncAdminToggle));
+                return;
+            }
+            SyncAdminToggle();
+        }
+
+        void SyncAdminToggle() {
+            bool on = AdminSessions.IsEnabled(conversation.Id);
+            adminToggle.IsChecked = on;
+            adminToggle.Content = PillLabel("alert", on ? "ADMIN 已开启" : "ADMIN", on ? Theme.Danger : Theme.Ink);
+            if (on) {
+                adminToggle.Background = Theme.DangerSoft;
+                adminToggle.BorderBrush = Theme.Danger;
+                adminToggle.Foreground = Theme.Danger;
+                adminToggle.FontWeight = FontWeights.SemiBold;
+            } else {
+                adminToggle.ClearValue(Control.BackgroundProperty);
+                adminToggle.ClearValue(Control.BorderBrushProperty);
+                adminToggle.ClearValue(Control.ForegroundProperty);
+                adminToggle.FontWeight = FontWeights.Normal;
+            }
+        }
+
         public void Removed() {
             removed = true;
             Theme.OutfitChanged -= OnOutfitChanged;
             Theme.ThemeChanged -= OnThemeChanged;
             chat.UiChanged -= OnUiChanged;
             chat.SettingsChanged -= OnSettingsChanged;
+            AdminSessions.Changed -= OnAdminSessionChanged;
+            AssistantDesk.OnConversationDeleted(conversation.Id);
             StopThinking();
             StopStreamCard();
             if (statusClearTimer != null) statusClearTimer.Stop();

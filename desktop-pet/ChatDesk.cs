@@ -698,6 +698,11 @@ namespace Xiaosiyou {
                 if (detached.ContainsKey(c)) detached[c].Close();
                 panels.Remove(c);
             }
+            // 外部删除尚未打开面板的对话文件时，同样清除其内存中的 ADMIN 授权。
+            var liveIds = new HashSet<string>(files.Items.Select(x => x.Id), StringComparer.Ordinal);
+            foreach (string activeId in AdminSessions.ActiveConversationIds()) {
+                if (!liveIds.Contains(activeId)) AssistantDesk.OnConversationDeleted(activeId);
+            }
             foreach (var pair in panels) {
                 pair.Value.Sync();
                 if (detached.ContainsKey(pair.Key)) {
@@ -956,6 +961,7 @@ namespace Xiaosiyou {
 
         void Select(Conversation c) {
             selected = c;
+            AssistantDesk.ActiveConversationId = c != null ? c.Id : null;
             refreshing = true;
             foreach (ListBoxItem item in list.Items) {
                 if (item.Tag == c) {
@@ -1063,6 +1069,7 @@ namespace Xiaosiyou {
             detached.Add(c, w);
             detachedTitles.Add(c, titleTb);
 
+            w.Activated += delegate { AssistantDesk.ActiveConversationId = c.Id; };
             w.Closed += delegate {
                 host.Content = null;
                 detached.Remove(c);
@@ -1076,7 +1083,10 @@ namespace Xiaosiyou {
         void Delete(Conversation c) {
             if (c == null) return;
             if (Ui.Confirm(this, "删除对话", "确定将「" + c.ToString() + "」的 Markdown 文件移入回收站吗？", "移入回收站", true)) {
-                try { files.Delete(c); } catch (Exception e) { Ui.Alert(this, "删除失败", e.Message); }
+                try {
+                    AssistantDesk.OnConversationDeleted(c.Id);
+                    files.Delete(c);
+                } catch (Exception e) { Ui.Alert(this, "删除失败", e.Message); }
             }
         }
 
