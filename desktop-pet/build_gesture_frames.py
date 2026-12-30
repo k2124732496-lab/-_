@@ -8,7 +8,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 from gesture_identity import cell
 from companion_frames import jump_frames
-from standing_frames import standing_frames
+from ledge_frames import (CLIMB_CYCLE_PX, CLIMB_STEP_PX, LEDGE_ACTIONS,
+                          climb_cycle_progress, ledge_frames)
+from standing_frames import ease, standing_frames
+from touch_frames import TOUCH_ACTIONS, touch_frames
 from walk_frames import build_walk, prepare
 
 
@@ -59,6 +62,247 @@ def save_preview(output_dir, config, sheets, idle_frames, walks):
                                duration=durations[first:], loop=0, disposal=2)
     images[0].save(output_dir/"动作预览.gif", save_all=True, append_images=images[1:],
                    duration=durations, loop=0, disposal=2)
+    save_stage_previews(output_dir, config, sheets, idle_frames, font)
+    save_climb_preview(output_dir, config, sheets, font)
+    save_vault_preview(output_dir, config, sheets, idle_frames, font)
+
+
+def save_stage_previews(output_dir, config, sheets, idle_frames, font):
+    """输出四套服装互动并排动态预览与模拟窗口边界情景预览，逐帧展示而非静态单帧。"""
+    interact_names = [n for n in ("连续摸头", "戳脸", "拨呆毛", "投喂", "靠近探头",
+                                  "甩动慌张", "晕眩", "起跳", "落地", "专属道具") if n in config]
+    if interact_names:
+        inter_imgs, inter_durs = [], []
+        for name in interact_names:
+            entry = config[name]
+            for pose, delay in zip(entry["frames"], entry["delays"]):
+                board = Image.new("RGB", (720, 212), "#faf7f2")
+                draw = ImageDraw.Draw(board)
+                draw.text((14, 4), f"四套互动预览 · {name}", font=font, fill="#523e49")
+                for col, (outfit, sheet) in enumerate(zip(OUTFITS, sheets)):
+                    sprite = cell(sheet, entry["start"] + pose).resize((128, 139), Image.Resampling.LANCZOS)
+                    board.paste(sprite, (180 * col + 26, 30), sprite)
+                    draw.text((180 * col + 90, 182), OUTFITS[outfit], anchor="mt", font=font, fill="#523e49")
+                inter_imgs.append(board)
+                inter_durs.append(delay)
+        inter_imgs[0].save(output_dir / "互动并排预览.gif", save_all=True, append_images=inter_imgs[1:],
+                           duration=inter_durs, loop=0, disposal=2)
+
+    window_names = [n for n in ("抓边", "攀爬", "翻上窗沿", "垂腿坐", "顶部悬挂", "下落", "靠近探头") if n in config]
+    if window_names:
+        win_imgs, win_durs = [], []
+        for name in window_names:
+            entry = config[name]
+            for pose, delay in zip(entry["frames"], entry["delays"]):
+                board = Image.new("RGB", (720, 224), "#f3eee6")
+                draw = ImageDraw.Draw(board)
+                draw.text((14, 5), f"窗口边界情景预览 · {name}", font=font, fill="#523e49")
+                for col, (outfit, sheet) in enumerate(zip(OUTFITS, sheets)):
+                    ox, oy = 180 * col + 26, 34
+                    # 按对应物理锚点绘制模拟窗口边框：右沿x=168、坐沿y=158、顶沿y=14、底沿y=198。
+                    rx = ox + round(168 * 128 / 192)
+                    sy = oy + round(158 * 139 / 208)
+                    ty = oy + round(14 * 139 / 208)
+                    gy = oy + round(198 * 139 / 208)
+                    if name in ("抓边", "攀爬", "靠近探头"):
+                        draw.rectangle((rx, oy - 2, ox + 150, gy + 6), fill="#ffffff", outline="#c9bfb2", width=2)
+                        draw.rectangle((rx, oy - 2, ox + 150, oy + 14), fill="#e5dcd0", outline="#c9bfb2", width=1)
+                        draw.line([(rx, oy - 2), (rx, gy + 6)], fill="#c4553b", width=2)
+                    elif name == "垂腿坐":
+                        draw.rectangle((ox - 10, sy, ox + 146, gy + 12), fill="#ffffff", outline="#c9bfb2", width=2)
+                        draw.rectangle((ox - 10, sy, ox + 146, sy + 14), fill="#e5dcd0", outline="#c9bfb2", width=1)
+                        draw.line([(ox - 10, sy), (ox + 146, sy)], fill="#c4553b", width=2)
+                    elif name == "翻上窗沿":
+                        draw.rectangle((ox - 10, gy, ox + 146, gy + 16), fill="#e5dcd0", outline="#c9bfb2", width=1)
+                        draw.line([(ox - 10, gy), (ox + 146, gy)], fill="#c4553b", width=2)
+                        draw.line([(rx, oy + 20), (rx, gy)], fill="#d9a594", width=1)
+                    elif name == "顶部悬挂":
+                        draw.rectangle((ox - 10, oy - 6, ox + 146, ty), fill="#e5dcd0", outline="#c9bfb2", width=1)
+                        draw.line([(ox - 10, ty), (ox + 146, ty)], fill="#c4553b", width=2)
+                    else:
+                        draw.line([(ox - 10, gy), (ox + 146, gy)], fill="#c9bfb2", width=2)
+                    sprite = cell(sheet, entry["start"] + pose).resize((128, 139), Image.Resampling.LANCZOS)
+                    board.paste(sprite, (ox, oy), sprite)
+                    draw.text((180 * col + 90, 196), OUTFITS[outfit], anchor="mt", font=font, fill="#523e49")
+                win_imgs.append(board)
+                win_durs.append(delay)
+        win_imgs[0].save(output_dir / "窗口情景预览.gif", save_all=True, append_images=win_imgs[1:],
+                         duration=win_durs, loop=0, disposal=2)
+
+
+def save_climb_preview(output_dir, config, sheets, font):
+    """输出独立的四套并排侧身攀爬实景预览：固定竖墙 25px 刻度，世界坐标连续上爬 3 个周期。"""
+    entry = config.get("攀爬")
+    if not entry:
+        return
+    count = len(entry["frames"])
+    if count <= 0:
+        return
+
+    sprite_w, sprite_h = 128, 139
+    scale_y = sprite_h / CELL_HEIGHT
+    cycles = 3
+    total_lift = round(cycles * CLIMB_CYCLE_PX * scale_y)
+    y_top_end = 34
+    y_top_start = y_top_end + total_lift
+    wall_top, wall_bot = 30, y_top_start + sprite_h + 4
+    board_h = wall_bot + 34
+
+    # 预缩放四套 16 帧攀爬图集，复用现有图集不重新绘制。
+    clips = [
+        [cell(sheet, entry["start"] + pose).resize((sprite_w, sprite_h), Image.Resampling.LANCZOS)
+         for pose in entry["frames"]]
+        for sheet in sheets
+    ]
+    # 16 帧总时长 580ms/周期（按 GIF 10ms 粒度均匀分配），末帧短暂停留后循环。
+    cycle_durs = [40 if (k % 16) in (0, 2, 3, 5, 7, 8, 10, 11, 13, 15) else 30 for k in range(count)]
+    tick_step = CLIMB_STEP_PX * scale_y
+
+    imgs, durs = [], []
+    total_steps = cycles * count
+    for step in range(total_steps + 1):
+        u = step / count
+        lift_y = round(CLIMB_CYCLE_PX * climb_cycle_progress(u) * scale_y)
+        sprite_y = y_top_start - lift_y
+        frame_idx = step % count
+
+        board = Image.new("RGB", (720, board_h), "#f6f2eb")
+        draw = ImageDraw.Draw(board)
+        draw.text((14, 6), "四套侧身攀爬预览 · 固定竖墙（每刻度25px，连爬3周期）", font=font, fill="#523e49")
+
+        for col, (outfit, frames) in enumerate(zip(OUTFITS, clips)):
+            ox = 180 * col + 24
+            wall_x = ox + round(168 * sprite_w / CELL_WIDTH)
+            # 固定竖墙及每 25 源像素小刻度（每 50px 整周期略加深加长，便于目测手脚锁墙）。
+            draw.rectangle((wall_x, wall_top, ox + 150, wall_bot), fill="#ffffff", outline="#cbc1b4", width=2)
+            draw.line([(wall_x, wall_top), (wall_x, wall_bot)], fill="#c4553b", width=2)
+            tick_idx = 0
+            while True:
+                ty = round(wall_bot - 8 - tick_idx * tick_step)
+                if ty < wall_top + 6:
+                    break
+                major = (tick_idx % 2 == 0)
+                t_len = 10 if major else 6
+                t_col = "#b87462" if major else "#d2bcb3"
+                draw.line([(wall_x + 1, ty), (wall_x + t_len, ty)], fill=t_col, width=2 if major else 1)
+                tick_idx += 1
+
+            sprite = frames[frame_idx]
+            board.paste(sprite, (ox, sprite_y), sprite)
+            draw.text((180 * col + 90, wall_bot + 8), OUTFITS[outfit], anchor="mt", font=font, fill="#523e49")
+
+        imgs.append(board)
+        durs.append(520 if step == total_steps else cycle_durs[frame_idx])
+
+    imgs[0].save(output_dir / "侧身攀爬预览.gif", save_all=True, append_images=imgs[1:],
+                 duration=durs, loop=0, disposal=2)
+
+
+def save_vault_preview(output_dir, config, sheets, idle_frames, font):
+    """输出独立的四套并排侧身翻窗连贯预览：抓墙 -> 爬一周期 -> 短翻窗 -> 侧步走 -> 转身 -> 屈膝落座。"""
+    grab_e, climb_e = config.get("抓边"), config.get("攀爬")
+    vault_e, walk_e, sit_e = config.get("翻上窗沿"), config.get("慢走"), config.get("垂腿坐")
+    if not (grab_e and climb_e and vault_e and walk_e and sit_e):
+        return
+
+    sprite_w, sprite_h = 128, 139
+    scale_x = sprite_w / CELL_WIDTH
+    scale_y = sprite_h / CELL_HEIGHT
+    col_w = 216
+    board_w = col_w * len(OUTFITS)
+    win_top = 166
+    stand_y = win_top - round(198 * scale_y)
+    step_y = win_top - sprite_h * (181.0 / 208.0)
+    sit_y = win_top - round(158 * scale_y)
+    vault_start_y = win_top + round((6 - 108) * scale_y)
+    grab_y = vault_start_y + round(CLIMB_CYCLE_PX * scale_y)
+    win_bot = grab_y + sprite_h + 4
+    board_h = win_bot + 34
+    tick_step = CLIMB_STEP_PX * scale_y
+    corner_dx = round(sprite_w * 0.48)
+    safe_dx = corner_dx + round(44 * scale_x)
+
+    def load_scaled(entry):
+        return [
+            [cell(sheet, entry["start"] + pose).resize((sprite_w, sprite_h), Image.Resampling.LANCZOS)
+             for pose in entry["frames"]]
+            for sheet in sheets
+        ]
+
+    grab_clips = load_scaled(grab_e)
+    climb_clips = load_scaled(climb_e)
+    vault_clips = load_scaled(vault_e)
+    walk_clips = load_scaled(walk_e)
+    sit_clips = load_scaled(sit_e)
+
+    climb_count = len(climb_e["frames"])
+    climb_durs = [40 if (k % 16) in (0, 2, 3, 5, 7, 8, 10, 11, 13, 15) else 30 for k in range(climb_count)]
+    steps = []
+    # 1) 抓墙 7 帧 -> 2) 爬 1 周期（含短蓄力）
+    for k in range(min(7, len(grab_e["frames"]))):
+        steps.append(("抓墙", [c[k] for c in grab_clips], 0, grab_y, grab_e["delays"][k]))
+    for k in range(climb_count):
+        u = k / climb_count
+        py = grab_y - round(CLIMB_CYCLE_PX * climb_cycle_progress(u) * scale_y)
+        steps.append(("攀爬", [c[k] for c in climb_clips], 0, py, climb_durs[k]))
+    # 3) 纯侧身短翻窗 0..19（按实际脚底锚点两段提身：8..10 帧踏沿承重，10..14 帧伸膝起身）
+    for k in range(20):
+        t = k / 19.0
+        u = t * 19.0
+        hx = min(1.0, 0.08 * ease(t / 0.34) + 0.92 * ease((t - 0.22) / 0.64))
+        lift1 = ease(u / 8.0)
+        lift2 = ease((u - 10.0) / 4.0)
+        dx = round(corner_dx * hx)
+        py = round(vault_start_y + (step_y - vault_start_y) * lift1 + (stand_y - step_y) * lift2)
+        steps.append(("短翻窗", [c[k] for c in vault_clips], dx, py, 30))
+    # 4) 侧步走到安全区（复用慢走循环 8..39，按步长同步相位）
+    walk_dist = safe_dx - corner_dx
+    stride_px = 64.0 * scale_x
+    walk_steps = 12
+    for k in range(1, walk_steps + 1):
+        u = k / walk_steps
+        dx = corner_dx + round(walk_dist * u)
+        wf = 8 + (int((walk_dist * u / stride_px) * 32.0) % 32)
+        steps.append(("侧步入安全区", [c[wf] for c in walk_clips], dx, stand_y, 35))
+    # 5) 独立回正转身 20..23 -> 6) 专用屈膝落座 28..35 -> 7) 垂腿坐停留
+    for k in range(20, 24):
+        steps.append(("回正转身", [c[k] for c in vault_clips], safe_dx, stand_y, 60))
+    for j in range(8):
+        s = ease(j / 7.0)
+        py = round(stand_y + (sit_y - stand_y) * s)
+        steps.append(("屈膝落座", [c[28 + j] for c in vault_clips], safe_dx, py, 35))
+    steps.append(("垂腿坐定", [c[0] for c in sit_clips], safe_dx, sit_y, 560))
+
+    imgs, durs = [], []
+    for stage, row_sprites, dx, py, dur in steps:
+        board = Image.new("RGB", (board_w, board_h), "#f6f2eb")
+        draw = ImageDraw.Draw(board)
+        draw.text((14, 6), f"四套侧身翻窗连贯预览 · {stage}（抓墙→爬→短翻→侧步→转身→落座）", font=font, fill="#523e49")
+        for col, (outfit, sprite) in enumerate(zip(OUTFITS, row_sprites)):
+            ox_grab = col_w * col + 8
+            wall_x = ox_grab + round(168 * scale_x)
+            win_right = col_w * col + col_w - 6
+            draw.rectangle((wall_x, win_top, win_right, win_bot), fill="#ffffff", outline="#cbc1b4", width=2)
+            draw.rectangle((wall_x, win_top, win_right, win_top + 14), fill="#e7dfd3", outline="#cbc1b4", width=1)
+            draw.line([(wall_x, win_top), (wall_x, win_bot)], fill="#c4553b", width=2)
+            draw.line([(wall_x, win_top), (win_right, win_top)], fill="#c4553b", width=2)
+            tick_idx = 0
+            while True:
+                ty = round(win_bot - 8 - tick_idx * tick_step)
+                if ty < win_top + 16:
+                    break
+                major = (tick_idx % 2 == 0)
+                draw.line([(wall_x + 1, ty), (wall_x + (9 if major else 5), ty)],
+                          fill="#b87462" if major else "#d2bcb3", width=2 if major else 1)
+                tick_idx += 1
+
+            board.paste(sprite, (ox_grab + dx, py), sprite)
+            draw.text((col_w * col + col_w // 2, win_bot + 8), OUTFITS[outfit], anchor="mt", font=font, fill="#523e49")
+        imgs.append(board)
+        durs.append(dur)
+
+    imgs[0].save(output_dir / "侧身翻窗预览.gif", save_all=True, append_images=imgs[1:],
+                 duration=durs, loop=0, disposal=2)
 
 
 def save_clips(output_dir, outfit, config, atlas):
@@ -98,8 +342,9 @@ def main(output_dir):
         with Image.open(ROOT/f"{outfit}-actions.png") as sheet:
             expressions = sheet.convert("RGBA")
         turning = cell(base, 8 if outfit == "original" else 2)
-        walk, walks[outfit] = build_walk(cell(expressions, 1), idle, turning, outfit)
-        run, walks[outfit+"-run"] = build_walk(cell(expressions, 1), idle, turning, outfit, True)
+        side = cell(expressions, 1)
+        walk, walks[outfit] = build_walk(side, idle, turning, outfit)
+        run, walks[outfit+"-run"] = build_walk(side, idle, turning, outfit, True)
         total = sum(len(entry["frames"]) for entry in config.values())
         atlas = Image.new("RGBA", (8*CELL_WIDTH, ((total+7)//8)*CELL_HEIGHT))
         slot = 0
@@ -109,6 +354,12 @@ def main(output_dir):
                 frames = walk if name == "慢走" else run
             elif name in ("起跳","落地"):
                 frames = jump_frames(base, idle, outfit, name)
+            elif name in LEDGE_ACTIONS:
+                # 复用已加载的侧身立绘、四分之三头与慢走收步末帧驱动侧身抓边/攀爬/翻窗。
+                frames = ledge_frames(idle, blink, outfit, name, count,
+                                      side=side, turning=turning, walk_tail=walk[-4:])
+            elif name in TOUCH_ACTIONS:
+                frames = touch_frames(idle, blink, outfit, name, count)
             else:
                 frames = standing_frames(idle, blink, outfit, name, count)
             if entry["start"] != slot or entry["frames"] != list(range(len(frames))) or len(entry["delays"]) != count:

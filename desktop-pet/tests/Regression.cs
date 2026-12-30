@@ -1,10 +1,15 @@
 // 离线回归：仅操作独立样例，不读取实际配置或调用 API。
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Xiaosiyou {
     static class Regression {
@@ -78,6 +83,60 @@ namespace Xiaosiyou {
                         last = x;
                     }
                     Check(frame == motion.Frames.Length - 1, "收步回正");
+                }
+
+                // 验证四套服装在左右双向下的同向慢走⇄小跑无缝切换、空间保护与切后收步。
+                foreach (int dir in new[] { -1, 1 }) {
+                    int frame;
+                    bool running;
+
+                    var walkToRun = PetWalk.Create(outfit, 500, 500, 1, PetGesture.Walk.Delays, new Random(1), dir);
+                    double atSwitch = walkToRun.Sample(260, out frame, out running);
+                    Check(!running && walkToRun.SwitchGait(260, true, 500, PetGesture.Walk.Delays, PetGesture.Run.Delays), "同向慢走切小跑");
+                    Check(walkToRun.TargetRunning && walkToRun.Sample(260, out frame, out running) == atSwitch, "慢走切小跑不跳位");
+                    int switchedDuration = walkToRun.Duration;
+                    double beforeStop = walkToRun.Sample(300, out frame, out running);
+                    walkToRun.StopAfterStride(300);
+                    Check(walkToRun.Duration < switchedDuration && walkToRun.Sample(300, out frame, out running) == beforeStop, "切小跑后收步不跳位");
+                    double last = 0;
+                    bool sawWalk = false, sawRun = false;
+                    for (int ms = 0; ms <= walkToRun.Duration; ms += 10) {
+                        double x = walkToRun.Sample(ms, out frame, out running);
+                        Check(dir > 0 ? (x >= last && x <= 500) : (x <= last && x >= -500), "慢走切小跑单调不越界");
+                        Check(frame >= 0 && frame < (running ? PetGesture.Run.Frames.Length : PetGesture.Walk.Frames.Length), "慢走切小跑帧范围");
+                        if (running) {
+                            sawRun = true;
+                            Check(frame >= 8, "慢走切小跑不回正重起");
+                        } else sawWalk = true;
+                        last = x;
+                    }
+                    Check(sawWalk && sawRun && running && frame == PetGesture.Run.Frames.Length - 1, "慢走切小跑最终小跑收步回正");
+
+                    var runToWalk = PetWalk.Create(outfit + "-run", 500, 500, 1, PetGesture.Run.Delays, new Random(1), dir);
+                    atSwitch = runToWalk.Sample(380, out frame, out running);
+                    Check(running && runToWalk.SwitchGait(380, false, 500, PetGesture.Walk.Delays, PetGesture.Run.Delays), "同向小跑切慢走");
+                    Check(!runToWalk.TargetRunning && runToWalk.Sample(380, out frame, out running) == atSwitch, "小跑切慢走不跳位");
+                    switchedDuration = runToWalk.Duration;
+                    beforeStop = runToWalk.Sample(460, out frame, out running);
+                    runToWalk.StopAfterStride(460);
+                    Check(runToWalk.Duration < switchedDuration && runToWalk.Sample(460, out frame, out running) == beforeStop, "切慢走后收步不跳位");
+                    last = 0;
+                    sawWalk = false; sawRun = false;
+                    for (int ms = 0; ms <= runToWalk.Duration; ms += 10) {
+                        double x = runToWalk.Sample(ms, out frame, out running);
+                        Check(dir > 0 ? (x >= last && x <= 500) : (x <= last && x >= -500), "小跑切慢走单调不越界");
+                        Check(frame >= 0 && frame < (running ? PetGesture.Run.Frames.Length : PetGesture.Walk.Frames.Length), "小跑切慢走帧范围");
+                        if (!running) {
+                            sawWalk = true;
+                            Check(frame >= 8, "小跑切慢走不回正重起");
+                        } else sawRun = true;
+                        last = x;
+                    }
+                    Check(sawRun && sawWalk && !running && frame == PetGesture.Walk.Frames.Length - 1, "小跑切慢走最终慢走收步回正");
+
+                    var tight = PetWalk.Create(outfit, 500, 500, 1, PetGesture.Walk.Delays, new Random(1), dir);
+                    Check(!tight.SwitchGait(260, true, 40, PetGesture.Walk.Delays, PetGesture.Run.Delays), "剩余空间不足拒绝加速");
+                    Check(!tight.SwitchGait(tight.Duration - 40, true, 500, PetGesture.Walk.Delays, PetGesture.Run.Delays), "收步段拒绝强切");
                 }
             }
         }
@@ -635,15 +694,584 @@ namespace Xiaosiyou {
             AssistantDesk.ResetForTest();
         }
 
+        // 验证四套服装内嵌资源、34 个六阶段动作表、预览图集、首/中/末帧与步态轨道完整性。
+        static void CheckFourOutfitResources() {
+            const int cellW = 192;
+            const int cellH = 208;
+            string[] outfits = { "original", "white", "navy", "star" };
+            string[] baseActions = {
+                "慢走", "鞠躬", "吃糕点", "微笑", "被吓一跳", "生气", "开心", "挥手告别", "害羞", "打哈欠",
+                "坐下", "睡觉", "思考", "拖动", "注视", "落地", "起跳", "专属道具", "小跑", "伸懒腰", "呼吸"
+            };
+            string[] stage6Actions = {
+                "抓边", "攀爬", "翻上窗沿", "垂腿坐", "顶部悬挂", "下落", "甩动慌张", "晕眩",
+                "连续摸头", "戳脸", "拨呆毛", "投喂", "靠近探头"
+            };
+
+            Assembly asm = Assembly.GetExecutingAssembly();
+            var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+
+            Dictionary<string, PetGesture.Motion> gestures;
+            using (Stream gs = asm.GetManifestResourceStream("gesture-motion.json")) {
+                Check(gs != null, "缺少内嵌 gesture-motion.json");
+                using (var reader = new StreamReader(gs)) {
+                    gestures = serializer.Deserialize<Dictionary<string, PetGesture.Motion>>(reader.ReadToEnd());
+                }
+            }
+            Dictionary<string, PetWalk.Track> tracks;
+            using (Stream ws = asm.GetManifestResourceStream("walk-motion.json")) {
+                Check(ws != null, "缺少内嵌 walk-motion.json");
+                using (var reader = new StreamReader(ws)) {
+                    tracks = serializer.Deserialize<Dictionary<string, PetWalk.Track>>(reader.ReadToEnd());
+                }
+            }
+
+            foreach (string name in baseActions) {
+                Check(gestures.ContainsKey(name), "gesture-motion.json 缺少基础动作：" + name);
+            }
+            foreach (string name in stage6Actions) {
+                Check(gestures.ContainsKey(name), "gesture-motion.json 缺少六阶段动作：" + name);
+            }
+
+            var seenStarts = new HashSet<int>();
+            foreach (KeyValuePair<string, PetGesture.Motion> pair in gestures) {
+                PetGesture.Motion m = pair.Value;
+                Check(m != null && m.frames != null && m.delays != null && m.frames.Length > 0 && m.frames.Length == m.delays.Length, "动作帧表与时长表有效：" + pair.Key);
+                Check(m.delays.All(d => d > 0), "动作帧时长均为正：" + pair.Key);
+                Check(seenStarts.Add(m.start), "动作 start 偏移唯一：" + pair.Key);
+                for (int i = 0; i < m.frames.Length; i++) {
+                    Check(m.frames[i] == i, "动作帧序连续 0..N-1：" + pair.Key);
+                }
+                Check(PetGesture.FindAny(pair.Key) != null, "PetGesture.FindAny 覆盖全部动作：" + pair.Key);
+            }
+
+            var allNames = new HashSet<string>(PetGesture.All.Select(g => g.Name));
+            var builtInNames = new HashSet<string>(PetGesture.BuiltIn.Select(g => g.Name));
+            foreach (string internalAct in stage6Actions) {
+                Check(!allNames.Contains(internalAct) && builtInNames.Contains(internalAct), "六阶段内部物理/互动动作归属 BuiltIn 不污染菜单：" + internalAct);
+            }
+            Check(allNames.Count + builtInNames.Count == gestures.Count, "PetGesture.All 与 BuiltIn 总数与动作配置一致");
+            Check(gestures.Count == 34 && gestures["翻上窗沿"].frames.Length == 36, "保持 34 动作且翻上窗沿为 36 帧分段图集");
+            Check(PetGesture.Find("吓一跳") != null && PetGesture.Find("挥手") != null && PetGesture.Find("散步") == PetGesture.Walk, "常用动作别名解析");
+            Check(PetGesture.Command("伸懒腰") != null && PetGesture.Command("为什么微笑") == null, "动作口令匹配与疑问句保护");
+            string cleanReply;
+            PetGesture tagGesture = PetGesture.ExtractTag("[动作:开心]\n今天很顺利！", out cleanReply);
+            Check(tagGesture != null && tagGesture.Name == "开心" && cleanReply == "今天很顺利！", "AI 隐藏动作标签提取与清理");
+
+            foreach (string outfit in outfits) {
+                CheckTrackComplete(outfit, tracks, gestures["慢走"]);
+                CheckTrackComplete(outfit + "-run", tracks, gestures["小跑"]);
+                Check(PetWalk.HasRoom(outfit, 500, 1) && !PetWalk.HasRoom(outfit, 10, 1), "慢走空间判定：" + outfit);
+                Check(PetWalk.HasRoom(outfit + "-run", 500, 1) && !PetWalk.HasRoom(outfit + "-run", 10, 1), "小跑空间判定：" + outfit);
+
+                BitmapImage baseImg = LoadEmbeddedImage(asm, outfit + ".png");
+                Check(baseImg.PixelWidth >= cellW && baseImg.PixelHeight >= cellH &&
+                    baseImg.PixelWidth % cellW == 0 && baseImg.PixelHeight % cellH == 0, "立绘图集尺寸为 192x208 整数倍：" + outfit);
+
+                BitmapImage previewImg = LoadEmbeddedImage(asm, outfit + "-preview.png");
+                Check(previewImg.PixelWidth % cellW == 0 && previewImg.PixelHeight % cellH == 0, "预览图集尺寸为 192x208 整数倍：" + outfit);
+                int previewCols = previewImg.PixelWidth / cellW;
+                int previewSlots = previewCols * (previewImg.PixelHeight / cellH);
+                Check(previewSlots >= gestures.Count, "预览图集格数覆盖全部动作：" + outfit);
+                for (int slot = 0; slot < gestures.Count; slot++) {
+                    Check(CountOpaquePixels(previewImg, previewCols, slot, cellW, cellH) > 0, "预览格非透明：" + outfit + "#" + slot);
+                }
+
+                foreach (KeyValuePair<string, PetGesture.Motion> pair in gestures) {
+                    string name = pair.Key;
+                    PetGesture.Motion meta = pair.Value;
+                    string resName = outfit + "-" + meta.start + ".png";
+                    BitmapImage sheet = LoadEmbeddedImage(asm, resName);
+                    Check(sheet.PixelWidth % cellW == 0 && sheet.PixelHeight % cellH == 0, "动作切片尺寸为 192x208 整数倍：" + resName);
+                    int cols = sheet.PixelWidth / cellW;
+                    int capacity = cols * (sheet.PixelHeight / cellH);
+                    bool hasTurns = name == "慢走" || name == "小跑";
+                    int needed = meta.frames.Length + (hasTurns ? 4 : 0);
+                    Check(capacity >= needed, "动作切片格数足够：" + resName);
+
+                    int mid = meta.frames.Length / 2;
+                    int last = meta.frames.Length - 1;
+                    Check(CountOpaquePixels(sheet, cols, 0, cellW, cellH) > 0, "首帧非空：" + resName);
+                    if (mid > 0) Check(CountOpaquePixels(sheet, cols, mid, cellW, cellH) > 0, "中段帧非空：" + resName);
+                    if (last > 0 && last != mid) Check(CountOpaquePixels(sheet, cols, last, cellW, cellH) > 0, "末帧非空：" + resName);
+                    if (name == "翻上窗沿") {
+                        // 校验短翻窗末帧、右/左回正首帧及屈膝落座起止帧均非透明。
+                        foreach (int keySlot in new[] { 19, 20, 24, 28, 35 }) {
+                            Check(CountOpaquePixels(sheet, cols, keySlot, cellW, cellH) > 0, "翻窗关键分段帧非空：" + resName + "#" + keySlot);
+                        }
+                    }
+                    if (hasTurns) {
+                        for (int t = 0; t < 4; t++) {
+                            Check(CountOpaquePixels(sheet, cols, meta.frames.Length + t, cellW, cellH) > 0, "左转附帧非空：" + resName + "#" + t);
+                        }
+                    }
+                }
+            }
+        }
+
+        static void CheckTrackComplete(string key, Dictionary<string, PetWalk.Track> tracks, PetGesture.Motion gesture) {
+            Check(tracks.ContainsKey(key), "walk-motion.json 包含轨道：" + key);
+            PetWalk.Track track = tracks[key];
+            Check(track != null && track.lead != null && track.cycle != null && track.tail != null, "轨道分段非空：" + key);
+            Check(track.lead.Length >= 2 && track.cycle.Length >= 2 && track.tail.Length >= 2, "轨道分段长度有效：" + key);
+            Check(IsNonDecreasing(track.lead) && IsNonDecreasing(track.cycle) && IsNonDecreasing(track.tail), "轨道位移单调不减：" + key);
+            int totalFrames = (track.lead.Length - 1) + (track.cycle.Length - 1) + (track.tail.Length - 1);
+            Check(totalFrames == gesture.delays.Length, "轨道帧数与动作延迟表一致：" + key);
+        }
+
+        static bool IsNonDecreasing(double[] values) {
+            for (int i = 1; i < values.Length; i++) {
+                if (values[i] + 1e-6 < values[i - 1]) return false;
+            }
+            return true;
+        }
+
+        static BitmapImage LoadEmbeddedImage(Assembly asm, string resourceName) {
+            using (Stream stream = asm.GetManifestResourceStream(resourceName)) {
+                Check(stream != null, "缺少内嵌图片资源：" + resourceName);
+                var img = new BitmapImage();
+                img.BeginInit();
+                img.CacheOption = BitmapCacheOption.OnLoad;
+                img.StreamSource = stream;
+                img.EndInit();
+                img.Freeze();
+                return img;
+            }
+        }
+
+        static int CountOpaquePixels(BitmapSource sheet, int cols, int slot, int cellW, int cellH) {
+            var crop = new CroppedBitmap(sheet, new Int32Rect((slot % cols) * cellW, (slot / cols) * cellH, cellW, cellH));
+            var fmt = new FormatConvertedBitmap(crop, PixelFormats.Bgra32, null, 0);
+            byte[] pixels = new byte[cellW * cellH * 4];
+            fmt.CopyPixels(pixels, cellW * 4, 0);
+            int opaque = 0;
+            for (int i = 3; i < pixels.Length; i += 4) {
+                if (pixels[i] > 8) opaque++;
+            }
+            return opaque;
+        }
+
+        // 验证物理引擎的模拟几何、DPI 变换、重力开关、抛甩限幅、四边抓爬滑落、摇晃晕眩与零枚举静息。
+        static void CheckPhysicsAndGeometry() {
+            // 1. DPI 矩阵安全变换与可逆性。
+            Matrix zeroMat = new Matrix(0, 0, 0, 0, 0, 0);
+            Check(WindowSurfaceTracker.SafeToDip(zeroMat).IsIdentity, "退化 DPI 矩阵安全回退单位阵");
+            foreach (double scaleFactor in new[] { 1.0, 1.25, 1.5, 2.0 }) {
+                Matrix toDip = new Matrix(1.0 / scaleFactor, 0, 0, 1.0 / scaleFactor, 0, 0);
+                Matrix safe = WindowSurfaceTracker.SafeToDip(toDip);
+                Matrix toDev = WindowSurfaceTracker.InvertToDevice(toDip);
+                Point sample = new Point(360.0, 480.0);
+                Point roundTrip = toDev.Transform(safe.Transform(sample));
+                Check(Math.Abs(roundTrip.X - sample.X) < 1e-4 && Math.Abs(roundTrip.Y - sample.Y) < 1e-4, "DPI 矩阵往返变换精确：" + scaleFactor);
+            }
+
+            var tracker = new WindowSurfaceTracker();
+            var config = new PetPhysicsConfig();
+            Rect work = tracker.GetWorkAreaDip(new Point(200, 200), Matrix.Identity);
+            Check(!work.IsEmpty && work.Width >= 200 && work.Height >= 200, "有效工作区边界");
+
+            const double petW = 100.0;
+            const double petH = 108.33;
+            const double petScale = 2.0 / 3.0;
+            double footOff = petH * (198.0 / 208.0);
+            double topHandOff = petH * (14.0 / 208.0);
+            double midX = work.Left + (work.Width - petW) * 0.5;
+            double midY = work.Top + (work.Height - petH) * 0.45;
+
+            var engine = new PetPhysicsEngine(tracker, config);
+
+            // 2. 关重力：拖放完全自由悬浮，NeedsTick 为 false，步进不做 Win32 窗口枚举。
+            engine.GravityEnabled = false;
+            engine.SyncGeometry(midX, midY, petW, petH, petScale);
+            engine.BeginDrag(midX, midY);
+            engine.SampleDrag(midX + 12.0, midY - 8.0, 0.05);
+            PhysicsStepResult freeEnd = engine.EndDrag(midX + 12.0, midY - 8.0, Matrix.Identity);
+            Check(freeEnd.State == PetPhysicsState.FreeFloat && freeEnd.AttachedSurface == SurfaceKind.None && !engine.NeedsTick, "关重力拖放保持自由悬浮");
+            int enumsBefore = tracker.FullEnumCount;
+            for (int i = 0; i < 10; i++) engine.Step(0.016, Matrix.Identity, true);
+            Check(tracker.FullEnumCount == enumsBefore && engine.State == PetPhysicsState.FreeFloat, "自由悬浮静息步进零枚举");
+
+            // 3. 即使关重力，主动 ReleaseToFloor 仍受重力直到落稳屏幕底边（脚底对齐 work.Bottom）。
+            double dropStartY = Math.Min(work.Top + 120.0, work.Bottom - footOff - 60.0);
+            engine.SyncGeometry(midX, dropStartY, petW, petH, petScale);
+            engine.ReleaseToFloor();
+            Check(engine.State == PetPhysicsState.Airborne && engine.NeedsTick, "关重力主动落回地面进入空中下落");
+            double prevY = engine.CurrentTop;
+            double prevVy = engine.VelocityY;
+            bool landed = false;
+            for (int i = 0; i < 240; i++) {
+                PhysicsStepResult step = engine.Step(0.016, Matrix.Identity, true);
+                if (step.JustLanded) {
+                    landed = true;
+                    break;
+                }
+                Check(engine.CurrentTop >= prevY - 1e-6 && engine.VelocityY >= prevVy - 1e-6, "重力下落位置与速度单调递增");
+                Check(engine.VelocityY <= config.MaxFallSpeed + 1.0, "重力下落不超过最大终端速度");
+                prevY = engine.CurrentTop;
+                prevVy = engine.VelocityY;
+            }
+            Check(landed && engine.State == PetPhysicsState.Grounded && engine.AttachedSurface == SurfaceKind.ScreenBottom && !engine.NeedsTick, "重力自由落体最终落稳底边");
+            Check(Math.Abs((engine.CurrentTop + footOff) - work.Bottom) < 1.0, "脚底锚点 198/208 精确对齐屏幕底边");
+
+            // 4. 开重力：低空轻落（非重摔）vs 高空坠落（重摔 HardImpact）。
+            engine.GravityEnabled = true;
+            engine.SyncGeometry(midX, work.Bottom - footOff - 36.0, petW, petH, petScale);
+            engine.ReleaseToFloor();
+            bool softLanded = false, softHard = true;
+            for (int i = 0; i < 120; i++) {
+                PhysicsStepResult step = engine.Step(0.016, Matrix.Identity, true);
+                if (step.JustLanded) { softLanded = true; softHard = step.HardImpact; break; }
+            }
+            Check(softLanded && !softHard, "低空轻落不触发重摔");
+
+            double highStartY = work.Top + 30.0;
+            if (work.Bottom - footOff - highStartY >= 200.0) {
+                engine.SyncGeometry(midX, highStartY, petW, petH, petScale);
+                engine.ReleaseToFloor();
+                bool highLanded = false, highHard = false;
+                for (int i = 0; i < 240; i++) {
+                    PhysicsStepResult step = engine.Step(0.016, Matrix.Identity, true);
+                    if (step.JustLanded) { highLanded = true; highHard = step.HardImpact; break; }
+                }
+                Check(highLanded && highHard, "高空坠落触发重摔标记");
+            }
+
+            // 5. 高频左右甩动触发慌张，松手进入晕眩并在 DizzyDurationSec 后恢复。
+            engine.GravityEnabled = false;
+            engine.SyncGeometry(midX, midY, petW, petH, petScale);
+            engine.BeginDrag(midX, midY);
+            engine.SampleDrag(midX + 45.0, midY, 0.025);
+            engine.SampleDrag(midX, midY, 0.025);
+            engine.SampleDrag(midX + 45.0, midY, 0.025);
+            PetPhysicsPose shakePose = engine.SampleDrag(midX, midY, 0.025);
+            Check(shakePose == PetPhysicsPose.ShakePanic && engine.IsPanicking, "连续高频甩动触发慌张姿态");
+            PhysicsStepResult dizzyEnd = engine.EndDrag(midX, midY, Matrix.Identity);
+            Check(engine.IsDizzy && dizzyEnd.SuggestedPose == PetPhysicsPose.Dizzy && engine.NeedsTick, "甩动松手后进入晕眩状态");
+            for (int i = 0; i < 32; i++) engine.Step(0.05, Matrix.Identity, true);
+            Check(!engine.IsDizzy && !engine.NeedsTick, "晕眩计时结束后自然恢复");
+
+            // 6. 跳向屏幕顶边：抛物线起跳 -> 顶部悬挂（手部 14/208 对齐顶边）-> 到时松手下落。
+            engine.GravityEnabled = true;
+            engine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
+            Check(engine.TryHangScreenEdge(SurfaceKind.ScreenTop, Matrix.Identity, false), "发起跳向屏幕顶边");
+            Check(engine.State == PetPhysicsState.JumpingToSurface, "起跳进入抛物线状态");
+            bool hungTop = false;
+            for (int i = 0; i < 120; i++) {
+                PhysicsStepResult step = engine.Step(0.016, Matrix.Identity, true);
+                if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenTop) {
+                    Check(step.SuggestedPose == PetPhysicsPose.TopHang, "顶挂姿态为 TopHang");
+                    Check(Math.Abs((engine.CurrentTop + topHandOff) - work.Top) < 2.0, "顶挂手部锚点 14/208 对齐顶边");
+                    hungTop = true;
+                    break;
+                }
+            }
+            Check(hungTop, "顺利抵达屏幕顶边悬挂");
+            bool releasedFromTop = false;
+            for (int i = 0; i < 70; i++) {
+                engine.Step(0.05, Matrix.Identity, true);
+                if (engine.State == PetPhysicsState.Airborne) { releasedFromTop = true; break; }
+            }
+            Check(releasedFromTop, "顶部悬挂超时后自动松手下落");
+
+            // 7. 屏幕右边抓边并攀爬至顶边；屏幕左边抓边并向下滑落。
+            var climbCfg = new PetPhysicsConfig { ClimbSpeed = 220.0 };
+            var climbEngine = new PetPhysicsEngine(tracker, climbCfg);
+            climbEngine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
+            Check(climbEngine.TryHangScreenEdge(SurfaceKind.ScreenRight, Matrix.Identity, true), "跳向屏幕右边准备攀爬");
+            bool sawRightHang = false, sawClimb = false, reachedTopAfterClimb = false;
+            double climbMinTop = Double.MaxValue;
+            double climbStartTop = Double.NaN;
+            for (int i = 0; i < 300; i++) {
+                PhysicsStepResult step = climbEngine.Step(0.05, Matrix.Identity, true);
+                if (climbEngine.State == PetPhysicsState.EdgeHang && climbEngine.AttachedSurface == SurfaceKind.ScreenRight) {
+                    Check(climbEngine.FacingDirection == 1, "右壁抓边朝向为右");
+                    sawRightHang = true;
+                } else if (climbEngine.State == PetPhysicsState.Climbing) {
+                    Check(step.SuggestedPose == PetPhysicsPose.Climb, "攀爬姿态为 Climb");
+                    Check(climbEngine.ClimbProgress >= 0.0 && climbEngine.ClimbProgress < 1.0, "攀爬相位在 [0, 1) 内");
+                    if (Double.IsNaN(climbStartTop)) climbStartTop = climbEngine.CurrentTop;
+                    if (climbEngine.CurrentTop < climbMinTop) climbMinTop = climbEngine.CurrentTop;
+                    sawClimb = true;
+                } else if (sawClimb && climbEngine.State == PetPhysicsState.EdgeHang && climbEngine.AttachedSurface == SurfaceKind.ScreenTop) {
+                    reachedTopAfterClimb = true;
+                    break;
+                }
+            }
+            Check(sawRightHang && sawClimb && climbMinTop < climbStartTop - 20.0 && reachedTopAfterClimb, "右壁抓边向上攀爬并切换顶挂");
+
+            engine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
+            Check(engine.TryHangScreenEdge(SurfaceKind.ScreenLeft, Matrix.Identity, false), "跳向屏幕左边准备滑落");
+            bool sawLeftHang = false, sawSlide = false;
+            double hangLeftTop = Double.NaN;
+            double slideMaxTop = Double.MinValue;
+            for (int i = 0; i < 120; i++) {
+                PhysicsStepResult step = engine.Step(0.03, Matrix.Identity, true);
+                if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenLeft) {
+                    Check(engine.FacingDirection == -1 && step.FlipHorizontal, "左壁抓边朝向为左并镜像");
+                    if (Double.IsNaN(hangLeftTop)) hangLeftTop = engine.CurrentTop;
+                    sawLeftHang = true;
+                } else if (engine.State == PetPhysicsState.EdgeSlide) {
+                    if (engine.CurrentTop > slideMaxTop) slideMaxTop = engine.CurrentTop;
+                    sawSlide = true;
+                    if (slideMaxTop > hangLeftTop + 20.0) break;
+                } else if (sawSlide && engine.State == PetPhysicsState.Grounded) {
+                    if (engine.CurrentTop > slideMaxTop) slideMaxTop = engine.CurrentTop;
+                    break;
+                }
+            }
+            Check(sawLeftHang && sawSlide && slideMaxTop > hangLeftTop + 1.0, "左壁抓边停顿后向下滑落");
+
+            // 8. 抛甩初速限幅与高速撞左壁触发抓边。
+            engine.DetachQuietly(work.Left + 80.0, work.Top + Math.Min(160.0, work.Height * 0.25), petW, petH, petScale);
+            PhysicsStepResult thrown = engine.Throw(-4000.0, -50.0, Matrix.Identity);
+            double throwSpeed = Math.Sqrt(engine.VelocityX * engine.VelocityX + engine.VelocityY * engine.VelocityY);
+            Check(thrown.State == PetPhysicsState.Airborne && throwSpeed <= config.MaxThrowSpeed + 1.0 && engine.IsPanicking, "抛甩限幅至 MaxThrowSpeed 并触发慌张");
+            bool wallCaught = false;
+            for (int i = 0; i < 40; i++) {
+                engine.Step(0.016, Matrix.Identity, true);
+                if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenLeft) {
+                    wallCaught = true;
+                    break;
+                }
+            }
+            Check(wallCaught, "空中抛向屏幕左边触发抓边悬挂");
+
+            // 9. 底边复位后可行走范围与零枚举静息性能守卫。
+            engine.ResetToRest(midX, work.Bottom - footOff, Matrix.Identity);
+            Check(engine.State == PetPhysicsState.Grounded && engine.AttachedSurface == SurfaceKind.ScreenBottom && !engine.NeedsTick, "落底复位态与零高频 Tick");
+            double minWalk, maxWalk;
+            Check(engine.TryGetWalkBounds(Matrix.Identity, out minWalk, out maxWalk) &&
+                Math.Abs(minWalk - work.Left) < 1.0 && Math.Abs(maxWalk - (work.Right - petW)) < 1.0, "底边可行走边界精确");
+            int groundedEnums = tracker.FullEnumCount;
+            for (int i = 0; i < 20; i++) engine.Step(0.016, Matrix.Identity, true);
+            Check(tracker.FullEnumCount == groundedEnums, "底边静息步进零 Win32 枚举开销");
+        }
+
+        // 验证第四五阶段养成系统：专注余数跨轮重启保留、里程碑解锁、好感四级、互动冷却与日上限、离线不扣、历史同步与四套共享状态。
+        static void CheckPetLifeAcrossRounds(string root) {
+            // 1. 专注分钟余数跨轮 + 跨重启持久化 + 25 分钟里程碑。
+            string roundsDir = Path.Combine(root, "life-rounds");
+            Directory.CreateDirectory(roundsDir);
+            var store1 = new LocalChat(roundsDir);
+            var life1 = new PetLife(store1);
+            Check(life1.BondLevel == 1 && life1.BondTitle == "初识" && life1.Affection == 0, "初始养成好感等级为 Lv.1 初识");
+            Check(life1.OnFocusCompleted(0) == null && life1.OnFocusCompleted(-5) == null && life1.TotalFocusMinutes == 0, "非正专注时长忽略");
+
+            // 第 1 轮 3 分钟（不足 5 分钟，留余 3 分钟）。
+            string r1 = life1.OnFocusCompleted(3);
+            Check(r1 == null && life1.TotalFocusMinutes == 3 && life1.Affection == 0, "首轮 3 分钟保留余数不丢弃");
+
+            // 重启后第 2 轮 4 分钟（3+4=7 -> +1 好感，留余 2 分钟）。
+            var life2 = new PetLife(new LocalChat(roundsDir));
+            Check(life2.TotalFocusMinutes == 3 && life2.Affection == 0, "重启恢复累计专注时长与余数");
+            string r2 = life2.OnFocusCompleted(4);
+            Check(life2.TotalFocusMinutes == 7 && life2.Affection == 1 && r2 == null, "跨重启余数拼接计入 1 点好感");
+
+            // 再次重启后第 3 轮 18 分钟（2+18=20 -> +4 好感，总计 25 分钟点亮初次同行 +5 好感 -> 共 10 点）。
+            var life3 = new PetLife(new LocalChat(roundsDir));
+            string r3 = life3.OnFocusCompleted(18);
+            Check(life3.TotalFocusMinutes == 25 && life3.Affection == 10 && life3.HasMilestone(25), "跨多轮累计达 25 分钟点亮初次同行里程碑");
+            Check(!String.IsNullOrEmpty(r3) && r3.Contains("初次同行"), "里程碑解锁返回中文提示");
+
+            // 2. 好感四级晋升（初识 0 -> 熟悉 30 -> 亲近 90 -> 默契 200）及 FollowUp 防循环。
+            life3.SetActivityMode("lively");
+            Check(life3.FollowUp("吃糕点", new Random(1), true) == null, "Lv.1 不触发好感连贯表演");
+            string upLv2 = life3.OnFocusCompleted(100); // +20 好感 + 120分钟里程碑(+5) = 35 -> Lv.2 熟悉
+            Check(life3.BondLevel == 2 && life3.BondTitle == "熟悉" && life3.HasMilestone(120) &&
+                !String.IsNullOrEmpty(upLv2) && upLv2.Contains("稳步成习") && upLv2.Contains("熟悉"), "晋升 Lv.2 熟悉并点亮 2 小时里程碑");
+            life3.OnFocusCompleted(300); // +60 + 300分里程碑(+5) = 100 -> Lv.3 亲近
+            Check(life3.BondLevel == 3 && life3.BondTitle == "亲近" && life3.HasMilestone(300), "晋升 Lv.3 亲近");
+            life3.OnFocusCompleted(500); // +100 + 600分里程碑(+5) = 205 -> Lv.4 默契
+            Check(life3.BondLevel == 4 && life3.BondTitle == "默契" && life3.CurrentBondFloor == 200 && life3.NextBondTarget == 200, "晋升 Lv.4 默契满级");
+
+            string followNext = null;
+            for (int seed = 1; seed <= 25 && followNext == null; seed++) {
+                followNext = life3.FollowUp("吃糕点", new Random(seed), true);
+            }
+            Check(followNext != null, "高好感解锁点心后连贯表演");
+            Check(life3.FollowUp(followNext, new Random(1), true) == null, "连贯表演单步防循环守卫");
+
+            // 3. 互动反馈、短窗去重与每日轻松好感上限（24）。
+            string interDir = Path.Combine(root, "life-interact");
+            Directory.CreateDirectory(interDir);
+            var interStore = new LocalChat(interDir);
+            var interLife = new PetLife(interStore);
+            int affBefore = interLife.Affection;
+            string patLine = interLife.Interact("连续摸头");
+            Check(!String.IsNullOrEmpty(patLine) && interLife.Affection == affBefore + 2, "连续摸头增加好感并返回台词");
+            Check(interLife.Interact("连续摸头") == null && interLife.Affection == affBefore + 2, "短窗重复摸头去重不重复记账");
+            Check(interLife.Interact("不存在动作") == null, "未知互动安全忽略");
+            Check(interLife.Interact("聊天") == null && interLife.Affection == affBefore + 4, "聊天互动增加好感且不弹日常气泡");
+
+            // 投喂恢复精力。
+            for (int i = 0; i < 6; i++) interLife.Tick("小跑", false);
+            int energyLow = interLife.Energy;
+            string feedLine = interLife.Interact("投喂");
+            Check(!String.IsNullOrEmpty(feedLine) && interLife.Energy > energyLow, "投喂恢复精力并返回台词");
+
+            // 每日轻松好感上限 24 验证。
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            var capState = new PetLifeState {
+                Mood = 75, Energy = 80, Affection = 23,
+                FirstMetDate = today, LastActiveDate = today, TodayDate = today,
+                TodayCasualAffection = 23, FocusSynced = true
+            };
+            interStore.Save("pet-state", capState);
+            var capLife = new PetLife(new LocalChat(interDir));
+            capLife.Interact("连续摸头"); // 原 +2，受上限 24 仅加 +1
+            Check(capLife.Affection == 24, "日常轻松互动受每日 24 点上限约束");
+            capLife.Interact("戳脸"); // 已达上限不再增加好感
+            Check(capLife.Affection == 24, "达到当日轻松上限后不再继续累加好感");
+
+            // 4. 四套换装共享同一养成进度与 AI 短状态联动。
+            string[] expectedLabels = { "原装", "白花礼裙", "海军蓝学院装", "星夜紫短斗篷" };
+            string[] outfitKeys = { "original", "white", "navy", "star" };
+            for (int i = 0; i < outfitKeys.Length; i++) {
+                string chatState = life3.ChatState(outfitKeys[i]);
+                Check(chatState != null && chatState.Contains(expectedLabels[i]) && chatState.Contains("默契"), "四套服装共享养成状态：" + outfitKeys[i]);
+            }
+
+            // 5. 离线 10 天归来：绝不扣好感，温和恢复精力与心情并重置今日轻松计数。
+            string offDir = Path.Combine(root, "life-offline");
+            Directory.CreateDirectory(offDir);
+            var offStore = new LocalChat(offDir);
+            string tenDaysAgo = DateTime.Now.AddDays(-10).ToString("yyyy-MM-dd");
+            offStore.Save("pet-state", new PetLifeState {
+                Mood = 35, Energy = 20, Affection = 42,
+                FirstMetDate = tenDaysAgo, LastActiveDate = tenDaysAgo, TodayDate = tenDaysAgo,
+                TodayCasualAffection = 24, FocusSynced = true
+            });
+            var offLife = new PetLife(new LocalChat(offDir));
+            Check(offLife.Affection == 42, "离线十天绝不扣好感");
+            Check(offLife.Energy >= 82 && offLife.Mood >= 68, "跨日离线归来温和恢复精力与心情");
+            Check(offLife.DaysMet >= 11, "相识天数按初见日期累计");
+            offLife.Interact("连续摸头");
+            Check(offLife.Affection == 44, "跨日自动重置每日轻松好感额度");
+
+            // 6. 首次启动静默同步历史 focus-log：点亮历史里程碑，但不追溯发放好感、不污染新轮余数。
+            string syncDir = Path.Combine(root, "life-sync");
+            Directory.CreateDirectory(syncDir);
+            var syncStore = new LocalChat(syncDir);
+            FocusLog.Record(syncStore, "既有历史专注", 130, 4, 4);
+            var syncLife = new PetLife(syncStore);
+            Check(syncLife.TotalFocusMinutes == 130 && syncLife.HasMilestone(25) && syncLife.HasMilestone(120), "首次同步既有专注账本并静默标记里程碑");
+            Check(syncLife.Affection == 0, "历史专注同步不追溯发放好感");
+            syncLife.OnFocusCompleted(3);
+            Check(syncLife.TotalFocusMinutes == 133 && syncLife.Affection == 0, "历史时长余数不混入新轮专注奖励");
+
+            // 7. 在线 Tick 精力升降与边界夹紧。
+            for (int i = 0; i < 60; i++) syncLife.Tick("小跑", false);
+            Check(syncLife.Energy >= 18 && syncLife.Energy <= 100 && syncLife.Mood >= 0 && syncLife.Mood <= 100, "在线奔跑精力不跌破保底下限");
+            int afterRunEnergy = syncLife.Energy;
+            syncLife.Tick("睡觉", false);
+            Check(syncLife.Energy > afterRunEnergy, "睡觉在线恢复精力");
+        }
+
+        // 验证第六阶段免打扰与收敛机制：安静节律禁走跑探头、低精力收敛、AI 联动关闭、夜间与不可用门禁、UI 持久化与专注休息静音。
+        static void CheckDoNotDisturb(string root) {
+            string dndDir = Path.Combine(root, "dnd-quiet");
+            Directory.CreateDirectory(dndDir);
+            var store = new LocalChat(dndDir);
+            var life = new PetLife(store);
+
+            // 1. 安静节律与别名归一化 + 持久化。
+            life.SetActivityMode("安静");
+            Check(life.ActivityMode == "quiet", "中文安静别名归一为 quiet");
+            Check(!life.CanExplore(false) && !life.CanExplore(true), "安静节律禁止工作日与休息期探索");
+
+            var rng = new Random(7);
+            string last = null;
+            for (int i = 0; i < 60; i++) {
+                string act = life.ChooseAction(rng, last, i % 2 == 0);
+                Check(act != "慢走" && act != "小跑" && act != "jumping" && act != "靠近探头", "安静节律绝不选走跑跳与探头：" + act);
+                last = act;
+            }
+            int quietDelay = life.IdleDelay(new Random(3), false);
+            life.SetActivityMode("活泼");
+            Check(life.ActivityMode == "lively" && life.CanExplore(false), "活泼节律允许探索");
+            int livelyDelay = life.IdleDelay(new Random(3), false);
+            Check(quietDelay >= 35000 && livelyDelay <= 25000 && quietDelay > livelyDelay, "安静节律待机间隔显著长于活泼档");
+
+            life.SetActivityMode("invalid-mode");
+            Check(life.ActivityMode == "auto", "非法节律值安全回退 auto");
+
+            // 高好感下切回安静同样禁止连贯表演；关闭重力与 AI 联动后跨重启保留。
+            life.OnFocusCompleted(1000);
+            life.SetActivityMode("quiet");
+            life.SetGravityEnabled(false);
+            life.SetLinkEnabled(false);
+            Check(life.FollowUp("吃糕点", new Random(1), false) == null && life.FollowUp("专属道具", new Random(1), true) == null, "安静节律即使满好感也抑制连贯表演");
+            foreach (string outfit in new[] { "original", "white", "navy", "star" }) {
+                Check(life.ChatState(outfit) == null, "关闭 AI 状态联动后不向聊天注入桌宠状态：" + outfit);
+            }
+
+            var reloaded = new PetLife(new LocalChat(dndDir));
+            Check(reloaded.ActivityMode == "quiet" && !reloaded.GravityEnabled && !reloaded.LinkEnabled, "免打扰/重力/联动开关跨重启持久生效");
+
+            // 2. 低精力强制收敛：即使手动活泼档也不探索、不走跑跳探头。
+            string tiredDir = Path.Combine(root, "dnd-tired");
+            Directory.CreateDirectory(tiredDir);
+            var tiredStore = new LocalChat(tiredDir);
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            tiredStore.Save("pet-state", new PetLifeState {
+                Mood = 70, Energy = 18, Affection = 100,
+                FirstMetDate = today, LastActiveDate = today, TodayDate = today,
+                ActivityMode = "lively", FocusSynced = true
+            });
+            var tiredLife = new PetLife(new LocalChat(tiredDir));
+            Check(!tiredLife.CanExplore(false) && !tiredLife.CanExplore(true), "低精力即使活泼档也禁止探索");
+            var restAllowed = new HashSet<string> { "睡觉", "打哈欠", "坐下", "微笑" };
+            for (int i = 0; i < 30; i++) {
+                string act = tiredLife.ChooseAction(new Random(100 + i), null, false);
+                Check(restAllowed.Contains(act), "低精力仅允许轻缓休息动作：" + act);
+            }
+
+            // 3. CompanionCare 夜间边界、禁用/忙碌静默门禁与全时段问候。
+            Check(!CompanionCare.Night(new DateTime(2026, 12, 29, 21, 59, 0)), "21:59 为日间");
+            Check(CompanionCare.Night(new DateTime(2026, 12, 29, 22, 0, 0)), "22:00 进入夜间");
+            Check(CompanionCare.Night(new DateTime(2026, 12, 29, 5, 59, 0)), "05:59 仍为夜间");
+            Check(!CompanionCare.Night(new DateTime(2026, 12, 29, 6, 0, 0)), "06:00 结束夜间");
+
+            var care = new CompanionCare();
+            Check(care.Tick(false, true) == null, "安静/禁用关怀/专注期间不弹主动提醒");
+            Check(care.Tick(true, false) == null, "拖动/聊天/菜单打开等忙碌期间不弹主动提醒");
+            var greetings = new HashSet<string> {
+                CompanionCare.Greeting(new DateTime(2026, 12, 29, 23, 0, 0)),
+                CompanionCare.Greeting(new DateTime(2026, 12, 29, 9, 0, 0)),
+                CompanionCare.Greeting(new DateTime(2026, 12, 29, 12, 30, 0)),
+                CompanionCare.Greeting(new DateTime(2026, 12, 29, 15, 0, 0)),
+                CompanionCare.Greeting(new DateTime(2026, 12, 29, 19, 30, 0))
+            };
+            Check(greetings.Count == 5 && greetings.All(g => !String.IsNullOrWhiteSpace(g)), "五个时段问候文案完整且区分明显");
+
+            // 4. UI 贴边安静、禁关怀与静音持久化，以及专注休息零巡检守卫。
+            store.Ui.PetQuiet = true;
+            store.Ui.DisableCare = true;
+            store.Ui.DisableSummary = true;
+            store.Ui.SoundMode = 0;
+            store.SaveUi();
+            var uiReload = new LocalChat(dndDir);
+            Check(uiReload.Ui.PetQuiet && uiReload.Ui.DisableCare && uiReload.Ui.DisableSummary && uiReload.Ui.SoundMode == 0, "UI 安静与免打扰偏好持久化");
+
+            var focusCfg = new FocusConfig { ShortBreak = 5, LongBreak = 15, Excluded = new[] { "Code", "devenv" } };
+            for (int round = 1; round <= 8; round++) {
+                FocusConfig brk = focusCfg.BreakAfter(round);
+                Check(brk.MinIntervalSec == 0 && brk.MaxIntervalSec == 0, "专注休息阶段零巡检打扰");
+            }
+            Check(!FocusGuard.HasEndpoint(null) && !FocusGuard.HasEndpoint(new Endpoint { BaseUrl = "https://api.example.com", Model = "m" }), "未配置密钥不触发巡检请求");
+        }
+
         [STAThread]
         public static int Main() {
             string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try {
-                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckAssistant(root);
-                CheckAdminLifecycle(root); CheckAdminDowngradeAndQueue(root); CheckPrivacyAndFiltering(root);
-                CheckImpactPolicyAndCrossTool(root); CheckCommandsAndFiles(root); CheckMarkdown();
-                Console.WriteLine("History, conversations, focus, stride, assistant, ADMIN, Markdown OK");
+                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckFourOutfitResources();
+                CheckPhysicsAndGeometry(); CheckPetLifeAcrossRounds(root); CheckDoNotDisturb(root);
+                CheckAssistant(root); CheckAdminLifecycle(root); CheckAdminDowngradeAndQueue(root);
+                CheckPrivacyAndFiltering(root); CheckImpactPolicyAndCrossTool(root); CheckCommandsAndFiles(root);
+                CheckMarkdown();
+                Console.WriteLine("History, conversations, focus, stride, 4-outfit resources, physics, life, DND, assistant, ADMIN, Markdown OK");
                 return 0;
             } catch(Exception error) { Console.Error.WriteLine(error); return 1; }
             finally { Directory.Delete(root,true); }

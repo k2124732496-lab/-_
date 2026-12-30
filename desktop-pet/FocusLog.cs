@@ -43,6 +43,22 @@ namespace Xiaosiyou {
             return count;
         }
 
+        // 汇总本地专注账本累计分钟数，供生活模块首次同步里程碑而不追溯奖励。
+        public static int TotalMinutes(LocalChat store) {
+            if (store == null) return 0;
+            try {
+                var rows = Read(store);
+                if (rows == null || rows.Count == 0) return 0;
+                int total = 0;
+                foreach (var row in rows) {
+                    if (row != null && row.Minutes > 0) total += row.Minutes;
+                }
+                return total;
+            } catch (Exception) {
+                return 0;
+            }
+        }
+
         public static void Show(Window owner, LocalChat store) {
             try {
                 var entries = Read(store);

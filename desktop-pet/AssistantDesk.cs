@@ -29,6 +29,8 @@ namespace Xiaosiyou {
 
         internal const string NoAdminOffShortcutText = "未注册（请用按钮关闭）";
         internal static Func<DeskJob, string, string, bool> ConfirmHandlerForTest;
+        // 专注免打扰收纳回调：仅用于正常完成的任务报告；返回 true 表示延后到未读标记。
+        internal static Func<DeskJob, Action, bool> DeferResultHandler;
 
         public static bool Stopped { get { return emergency; } }
         public static bool Busy { get { return Current != null; } }
@@ -381,6 +383,7 @@ namespace Xiaosiyou {
             var token = job.Request.Token;
             var clock = Stopwatch.StartNew();
             job.Record.State = "执行中";
+            string reportBody = "";
             try {
                 job.Report("准备执行");
                 await Task.Delay(350, token);
@@ -388,12 +391,17 @@ namespace Xiaosiyou {
                 job.Check(token);
                 if (!AdminSessions.IsCallbackValid(startEpoch, emergency, job.Ended)) throw new OperationCanceledException();
                 job.Record.State = "已结束";
-                last = job.Output;
+                reportBody = job.Output ?? "";
+                last = reportBody;
             } catch (OperationCanceledException) {
-                if (!job.Ended && !job.Paused) job.Record.State = "已取消";
+                if (!job.Ended && !job.Paused) {
+                    job.Record.State = "已取消";
+                    reportBody = job.Output ?? "";
+                }
             } catch (Exception ex) {
                 job.Record.State = "失败";
-                last = ex.GetBaseException().Message;
+                reportBody = ex.GetBaseException().Message;
+                last = reportBody;
             } finally {
                 job.Record.Seconds += (int)clock.Elapsed.TotalSeconds;
                 if (job.Request != null) {
@@ -411,15 +419,32 @@ namespace Xiaosiyou {
                 if (job.Ended || !job.Paused) job.Forget();
                 // 急停后迟到回调不得弹出报告或继续驱动队列。
                 if (!job.Ended && !job.Paused && AdminSessions.IsCallbackValid(startEpoch, emergency, job.Ended)) {
-                    ShowResult(job);
+                    // 为本次报告固化独立正文与脱敏步骤快照，避免多份延迟报告混用静态 last。
+                    string finalBody = !String.IsNullOrEmpty(job.Output) ? job.Output : reportBody;
+                    string finalState = job.Record.State;
+                    string finalMode = job.ModeLabel;
+                    int finalSeconds = job.Record.Seconds;
+                    string[] finalSteps = job.Record.Steps.ToArray();
+                    Action openReport = delegate {
+                        ShowResult(job, finalBody, finalState, finalMode, finalSeconds, finalSteps);
+                    };
+                    // 仅成功结束的报告参与专注免打扰收纳；失败、取消、接管与授权仍立即弹出。
+                    bool deferred = false;
+                    if (String.Equals(finalState, "已结束", StringComparison.Ordinal) && DeferResultHandler != null) {
+                        try { deferred = DeferResultHandler(job, openReport); }
+                        catch (Exception) { deferred = false; }
+                    }
+                    if (!deferred) {
+                        try { openReport(); } catch (Exception) { }
+                    }
                 }
                 Pump();
             }
         }
 
-        static void ShowResult(DeskJob job) {
+        static void ShowResult(DeskJob job, string reportBody, string stateLabel, string modeLabel, int seconds, string[] steps) {
             var win = new Window {
-                Title = "任务报告 · " + job.Record.State,
+                Title = "任务报告 · " + stateLabel,
                 Width = 540,
                 Height = 460,
                 MinWidth = 380,
@@ -466,7 +491,7 @@ namespace Xiaosiyou {
             rightBtns.Children.Add(closeBtn);
 
             topRow.Children.Add(new TextBlock {
-                Text = "任务报告 · " + job.Record.State,
+                Text = "任务报告 · " + stateLabel,
                 FontFamily = Theme.SerifFont,
                 FontSize = 15,
                 FontWeight = FontWeights.SemiBold,
@@ -499,7 +524,7 @@ namespace Xiaosiyou {
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 4)
             });
-            panel.Children.Add(Ui.MutedLabel("对话 · " + job.ConversationTitle + "  ·  模式 · " + job.ModeLabel + "  ·  " + job.Record.Seconds + " 秒 · " + job.Record.Steps.Count + " 步"));
+            panel.Children.Add(Ui.MutedLabel("对话 · " + job.ConversationTitle + "  ·  模式 · " + modeLabel + "  ·  " + seconds + " 秒 · " + steps.Length + " 步"));
 
             var bodyCard = new Border {
                 Background = Theme.Surface,
@@ -508,14 +533,14 @@ namespace Xiaosiyou {
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 10, 12, 10),
                 Margin = new Thickness(0, 4, 0, 10),
-                Child = MarkdownView.Render(String.IsNullOrEmpty(job.Output) ? last : job.Output, false)
+                Child = MarkdownView.Render(reportBody ?? "", false)
             };
             panel.Children.Add(bodyCard);
 
-            if (job.Record.Steps.Count > 0) {
+            if (steps.Length > 0) {
                 panel.Children.Add(Ui.MutedLabel("执行记录（已脱敏，不含原始截图与网页正文）"));
                 panel.Children.Add(new TextBox {
-                    Text = String.Join("\n", job.Record.Steps),
+                    Text = String.Join("\n", steps),
                     IsReadOnly = true,
                     TextWrapping = TextWrapping.Wrap,
                     FontFamily = Theme.MonoFont,
@@ -558,6 +583,7 @@ namespace Xiaosiyou {
             last = "";
             ActiveConversationId = null;
             ConfirmHandlerForTest = null;
+            DeferResultHandler = null;
             AdminSessions.ClearAll(true);
         }
 

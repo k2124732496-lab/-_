@@ -124,15 +124,17 @@ def torso_and_arm(side, style):
     return torso, arm
 
 
-def sway_clothing(torso, outfit, phase, blend):
+def sway_clothing(torso, outfit, phase, blend, running=False):
     if outfit not in ("white", "star"):
         return torso
     yy, xx = np.indices((208, 192), dtype=np.float32)
-    # 裙摆随步伐轻摆，斗篷响应稍慢，肩线和脸的位置固定。
+    # 裙摆随步伐轻摆，斗篷响应稍慢，肩线和脸的位置固定；小跑时略增顺风后摆。
     lag = .12 if outfit == "star" else .04
     wave = blend * math.sin(4 * math.pi * (phase - lag))
     lower = np.clip((yy-119)/45, 0, 1)
-    hem_offset = (3 if outfit == "star" else 2) * wave * lower**2
+    amp = (3.6 if outfit == "star" else 2.6) if running else (3 if outfit == "star" else 2)
+    trail = (-2.0 if outfit == "star" else -1.2) * blend if running else 0
+    hem_offset = (amp * wave + trail) * lower**2
     pixels = np.asarray(torso.convert("RGBa"))
     moved = cv2.remap(pixels, xx-hem_offset, yy, cv2.INTER_LINEAR)
     return Image.fromarray(moved, "RGBa").convert("RGBA")
@@ -143,9 +145,9 @@ def paint_side(layers, outfit, phase, blend, running=False):
     torso, arm = layers
     # 礼裙小步平移，学院装抬膝迈步，斗篷在脚尖蹬地后多弹起一点。
     bounce, knee = {"original":(2,1), "white":(1,.72), "navy":(2,1.35), "star":(4,1.16)}[outfit]
-    # 小跑在蹬地后腾空，支撑脚落地时身体下沉。
+    # 小跑在蹬地后腾空，支撑脚落地时身体下沉；白裙与斗篷按重心收敛颠簸。
     if running:
-        bounce += 4
+        bounce += {"original":4, "white":2.8, "navy":4, "star":3.2}[outfit]
     bob = -bounce * blend * math.sin(2 * math.pi * (phase - (.19 if running else 0))) ** 2
     canvas = Image.new("RGBA", (192*SUPERSAMPLE, 208*SUPERSAMPLE))
     # 近侧与远侧错半周期；摆臂与对应脚的朝向相反。
@@ -174,7 +176,7 @@ def paint_side(layers, outfit, phase, blend, running=False):
     radius = 6*SUPERSAMPLE
     arm_draw.ellipse((hand_x-radius,hand_y-radius,hand_x+radius,hand_y+radius),
                      fill=palette(SKIN, True), outline=INK, width=2*SUPERSAMPLE)
-    torso = sway_clothing(torso, outfit, phase, blend)
+    torso = sway_clothing(torso, outfit, phase, blend, running)
     canvas.alpha_composite(torso.resize(canvas.size, Image.Resampling.BICUBIC),
                            (0, round(bob*SUPERSAMPLE)))
     near = arm.rotate(-arm_angle, Image.Resampling.BICUBIC, center=style.shoulder)

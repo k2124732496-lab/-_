@@ -3,6 +3,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -307,7 +308,7 @@ namespace Xiaosiyou {
         }
 
         void Reposition() {
-            var bounds = SystemParameters.WorkArea;
+            Rect bounds = CurrentWorkArea(anchor);
             double w = ActualWidth > 1 ? ActualWidth : 150;
             double h = ActualHeight > 1 ? ActualHeight : 54;
 
@@ -321,6 +322,31 @@ namespace Xiaosiyou {
 
             Left = left;
             Top = top;
+        }
+
+        // 获取桌宠当前所在屏幕的工作区（DIP 坐标），供铭牌与抓包条共用。
+        internal static Rect CurrentWorkArea(Window target) {
+            var source = PresentationSource.FromVisual(target);
+            Matrix toDip = source != null && source.CompositionTarget != null
+                ? source.CompositionTarget.TransformFromDevice
+                : Matrix.Identity;
+            Matrix toDev = source != null && source.CompositionTarget != null
+                ? source.CompositionTarget.TransformToDevice
+                : Matrix.Identity;
+            System.Windows.Forms.Screen screen = null;
+            try {
+                Point centerDev = toDev.Transform(new Point(target.Left + target.Width * 0.5, target.Top + target.Height * 0.5));
+                screen = System.Windows.Forms.Screen.FromPoint(
+                    new System.Drawing.Point((int)Math.Round(centerDev.X), (int)Math.Round(centerDev.Y)));
+            } catch (Exception) { }
+            if (screen == null) {
+                IntPtr hwnd = new WindowInteropHelper(target).Handle;
+                if (hwnd != IntPtr.Zero) screen = System.Windows.Forms.Screen.FromHandle(hwnd);
+            }
+            if (screen == null) return SystemParameters.WorkArea;
+            var area = screen.WorkingArea;
+            return new Rect(toDip.Transform(new Point(area.Left, area.Top)),
+                toDip.Transform(new Point(area.Right, area.Bottom)));
         }
     }
 
@@ -484,26 +510,18 @@ namespace Xiaosiyou {
         }
 
         void Reposition() {
-            var screen = System.Windows.Forms.Screen.FromPoint(
-                new System.Drawing.Point((int)(anchor.Left + anchor.Width / 2), (int)(anchor.Top + anchor.Height / 2)));
-            var area = screen.WorkingArea;
-            var source = PresentationSource.FromVisual(anchor);
-            var toDip = source != null && source.CompositionTarget != null
-                ? source.CompositionTarget.TransformFromDevice
-                : Matrix.Identity;
-            var min = toDip.Transform(new Point(area.Left, area.Top));
-            var max = toDip.Transform(new Point(area.Right, area.Bottom));
+            Rect bounds = FocusPlaque.CurrentWorkArea(anchor);
 
             double w = ActualWidth > 1 ? ActualWidth : Width;
             double h = ActualHeight > 1 ? ActualHeight : 140;
 
             double left = anchor.Left + (anchor.Width - w) / 2.0;
-            if (left < min.X + 12) left = min.X + 12;
-            if (left + w > max.X - 12) left = max.X - w - 12;
+            if (left < bounds.Left + 12) left = bounds.Left + 12;
+            if (left + w > bounds.Right - 12) left = bounds.Right - w - 12;
 
             double top = anchor.Top + anchor.Height + 6;
-            if (top + h > max.Y - 12) top = anchor.Top - h - 6;
-            if (top < min.Y + 12) top = min.Y + 12;
+            if (top + h > bounds.Bottom - 12) top = anchor.Top - h - 6;
+            if (top < bounds.Top + 12) top = bounds.Top + 12;
 
             Left = left;
             Top = top;

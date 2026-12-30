@@ -83,20 +83,81 @@ def bare_torso(image, style, sides):
     return layer
 
 
-def face(image, style, action, amount, closed):
-    """表情只动眉、嘴和腮红，眼形和刘海取自桌宠自己的睁眼或闭眼图。"""
+def face(image, style, action, amount, closed, phase=0.0):
+    """表情只动眉、嘴、腮红和少量特效，眼形和刘海取自桌宠自己的睁眼或闭眼图。"""
     x, y = style.center, style.mouth
     layer = Image.new("RGBA", point(*SIZE))
     draw = ImageDraw.Draw(layer)
-    if action in ("害羞", "微笑", "开心", "挥手告别", "生气", "吃糕点"):
-        strength = 150 if action == "害羞" else 72
-        for sign in (-1, 1):
-            oval(draw, x+20*sign, y-4, 5.5, 2.5, (255,126,122, round(strength*amount)))
+    if action in ("害羞", "微笑", "开心", "挥手告别", "生气", "吃糕点", "享受", "鼓腮", "微嗔", "慌张", "晕眩", "张嘴", "咀嚼", "探头"):
+        strength = 155 if action in ("害羞", "鼓腮") else 135 if action == "享受" else 95 if action in ("微嗔", "晕眩", "咀嚼") else 72
+        alpha = max(0, min(255, round(strength * amount)))
+        if alpha > 0:
+            for sign in (-1, 1):
+                extra = 1.25 if (action == "鼓腮" and sign == 1) else 1.0
+                oval(draw, x+20*sign, y-4, 5.5*extra, 2.5*extra, (255,126,122, min(255, round(alpha*extra))))
     if action == "生气" and amount > .2:
         for sign in (-1, 1):
             stroke(draw, [(x+sign*8,style.eye-6),(x+sign*20,style.eye-8-4*amount)], INK, 2.2)
         oval(draw, x,y,4.5,2.5,SKIN)
         stroke(draw, [(x-3,y+1),(x,y-.3),(x+3,y+1)],INK,1.3)
+    elif action == "微嗔" and amount > .15:
+        stroke(draw, [(x-19, style.eye-9), (x-8, style.eye-6-2.5*amount)], INK, 2.0)
+        stroke(draw, [(x+8, style.eye-7-1.5*amount), (x+19, style.eye-10)], INK, 2.0)
+        oval(draw, x, y, 4.6, 2.6, SKIN)
+        stroke(draw, [(x-3.2, y+1.2), (x, y-0.5), (x+3.2, y+1.2)], INK, 1.35)
+    elif action == "鼓腮" and amount > .15:
+        for sign in (-1, 1):
+            stroke(draw, [(x+sign*9, style.eye-8-1.5*amount), (x+sign*19, style.eye-6.5)], INK, 1.7)
+        oval(draw, x, y, 4.8, 2.8, SKIN)
+        stroke(draw, [(x-2.6, y+0.6), (x, y-0.7), (x+2.6, y+0.6)], INK, 1.3)
+        # 右颊鼓起小弧线，让鼓腮轮廓在缩略尺寸下也清晰可读。
+        puff = [(x+23.5+1.8*amount*sin(pi*u), y-5+7*u) for u in np.linspace(0, 1, 7)]
+        stroke(draw, puff, "#d27c74", 1.15)
+    elif action == "慌张" and amount > .15:
+        for sign in (-1, 1):
+            stroke(draw, [(x+sign*8, style.eye-9-2*amount), (x+sign*20, style.eye-6.5)], INK, 1.8)
+        oval(draw, x, y, 5.0, 3.0, SKIN)
+        oval(draw, x, y+0.5, 1.4+2.6*amount, 1.4+3.2*amount, "#ee9382", INK, 1.2)
+        # 太阳穴旁淡蓝冷汗滴。
+        drop_x = x - 24
+        drop_y = style.eye - 8 + 2.5 * sin(phase)
+        draw.polygon([point(drop_x, drop_y-5), point(drop_x+3.2, drop_y+1), point(drop_x-3.2, drop_y+1)],
+                     fill="#9bd8ff", outline="#4a78a8", width=2)
+        oval(draw, drop_x, drop_y+1.5, 3.2, 3.0, "#9bd8ff", "#4a78a8", 0.9)
+    elif action == "晕眩" and amount > .15:
+        for sign in (-1, 1):
+            eye_x, eye_y = x + sign * 15, style.eye
+            oval(draw, eye_x, eye_y+0.8, 9.4, 5.8, SKIN)
+            pts = []
+            for k in range(26):
+                u = k / 25.0
+                r = 0.7 + 5.3 * u
+                ang = phase * sign + u * 4.4 * pi
+                pts.append((eye_x + r * cos(ang), eye_y + r * 0.72 * sin(ang)))
+            stroke(draw, pts, INK, 1.55)
+        oval(draw, x, y, 5.2, 2.8, SKIN)
+        wave = [(x + u * 4.4, y + 1.1 * sin(pi * u * 2 + phase * 0.4)) for u in np.linspace(-1, 1, 13)]
+        stroke(draw, wave, INK, 1.3)
+    elif action == "张嘴" and amount > .15:
+        oval(draw, x, y, 5.0, 2.8, SKIN)
+        oval(draw, x, y+0.6, 1.5+3.2*amount, 1.5+4.2*amount, "#f49383", INK, 1.2)
+    elif action == "咀嚼" and amount > .15:
+        munch = 0.5 + 0.5 * sin(phase)
+        oval(draw, x, y, 5.0, 2.8, SKIN)
+        if munch > 0.45:
+            h = 1.6 + 2.2 * munch * amount
+            w = 3.4 + 1.3 * amount
+            lip = [(x+u*w, y-h*0.55+h*1.45*(1-u*u)**0.65) for u in np.linspace(-1, 1, 15)]
+            draw.polygon([point(*p) for p in lip], fill="#f49383")
+            stroke(draw, lip+[lip[0]], INK, 1.1)
+        else:
+            stroke(draw, [(x-3.5, y+0.2), (x-1.5, y+1.5), (x, y+0.1), (x+1.5, y+1.5), (x+3.5, y+0.2)], INK, 1.3)
+    elif action in ("享受", "探头") and amount > .15:
+        oval(draw, x, y, 4.8, 2.5, SKIN)
+        if action == "享受":
+            stroke(draw, [(x-3.8, y-0.1), (x-1.6, y+1.5), (x, y+0.1), (x+1.6, y+1.5), (x+3.8, y-0.1)], INK, 1.35)
+        else:
+            stroke(draw, [(x-3.2, y+0.1), (x, y+1.5*amount), (x+3.2, y+0.1)], INK, 1.25)
     elif action in ("打哈欠","被吓一跳") and amount > .2:
         oval(draw, x, y, 4.8, 2.5, SKIN)
         oval(draw, x, y, 1+amount*3, 1+amount*(4 if action=="打哈欠" else 3),
@@ -111,12 +172,13 @@ def face(image, style, action, amount, closed):
                    for u in np.linspace(-1,1,17)]
             draw.polygon([point(*p) for p in lip],fill="#f49383")
             stroke(draw,lip+[lip[0]],INK,1.15)
-    if closed and action in ("开心","微笑","吃糕点","挥手告别"):
+    if closed and action in ("开心","微笑","吃糕点","挥手告别","享受","咀嚼"):
         for sign in (-1,1):
             eye_x = x + sign*15
             eye_y = style.eye
             oval(draw,eye_x,eye_y+1,9.2,5.3,SKIN)
-            stroke(draw, [(eye_x+i, eye_y-.6+.066*i*i) for i in range(-7,8)], INK,2.6)
+            curve = .072 if action == "享受" else .066
+            stroke(draw, [(eye_x+i, eye_y-.7+curve*i*i) for i in range(-7,8)], INK,2.6)
     return Image.alpha_composite(image,layer.resize(SIZE,Image.Resampling.LANCZOS))
 
 
@@ -196,14 +258,17 @@ def bow_frames(idle, blinking, outfit, count):
     return frames + [idle]
 
 
-def arm(draw, style, shoulder, elbow, wrist, palm_angle=None, opening=0):
-    """袖子沿肩、肘、腕连续弯曲，手腕可以独立于前臂转动。"""
-    width = 9 if style is STYLES["white"] else 13
+def arm(draw, style, shoulder, elbow, wrist, palm_angle=None, opening=0, scale=1.0, side=None):
+    """袖子沿肩、肘、腕连续弯曲，手腕可以独立于前臂转动，支持等比缩放与可选显式侧别。"""
+    shoulder = np.asarray(shoulder, dtype=float)
+    elbow = np.asarray(elbow, dtype=float)
+    wrist = np.asarray(wrist, dtype=float)
+    width = (9 if style is STYLES["white"] else 13) * scale
     # 前臂稍宽，肘部转角用一小段圆弧过渡。
     bend = [elbow + .32*((1-u)**2*(shoulder-elbow) + u*u*(wrist-elbow))
             for u in np.linspace(0,1,8)]
-    for color, diameter in ((INK, width+3), (style.sleeve, width)):
-        stroke(draw,[shoulder,*bend,wrist],color,diameter)
+    for color, diameter in ((INK, width+3*scale), (style.sleeve, width)):
+        stroke(draw,[shoulder,*bend,wrist],color,max(0.8, diameter))
         for joint in (shoulder, bend[3], wrist):
             oval(draw,*joint,diameter/2,diameter/2,color)
     vector = np.subtract(wrist,elbow)
@@ -211,36 +276,38 @@ def arm(draw, style, shoulder, elbow, wrist, palm_angle=None, opening=0):
     if style is STYLES["white"]:
         # 袖口围绕上臂转动，手套沿着前臂延伸。
         axis = (elbow-shoulder) / max(1, np.linalg.norm(elbow-shoulder))
-        center = shoulder + axis*4
+        center = shoulder + axis*(4*scale)
         across = np.array([-axis[1],axis[0]])
-        for offset in (-4,0,4):
-            oval(draw,*(center+across*offset),3.6,3.1,"#fff8f5","#996e76",1)
+        for offset in (-4*scale,0,4*scale):
+            oval(draw,*(center+across*offset),3.6*scale,3.1*scale,"#fff8f5","#996e76",max(0.8, 1*scale))
     else:
         shadow = "#be875e" if style is STYLES["original"] else "#2c243e"
         crease = (wrist+elbow)/2
-        stroke(draw,[crease, crease+direction*4+(-2,1)],shadow,1)
+        stroke(draw,[crease, crease+direction*(4*scale)+(-2*scale,1*scale)],shadow,max(0.8, 1*scale))
         perpendicular = np.array([-direction[1],direction[0]]) * (width*.49)
-        center = wrist - direction*3
-        for color, thickness in ((INK,5.5),(style.trim,3)):
-            stroke(draw,[center-perpendicular,center+perpendicular],color,thickness)
+        center = wrist - direction*(3*scale)
+        for color, thickness in ((INK,5.5*scale),(style.trim,3*scale)):
+            stroke(draw,[center-perpendicular,center+perpendicular],color,max(0.8, thickness))
     if palm_angle is None or opening <= .01:
-        x,y = wrist+direction*5
-        oval(draw,x,y,5.9,5.8,SKIN,INK)
-        stroke(draw, [(x-3,y+1),(x-.5,y+2),(x+1,y+.6)],"#b67c66",.9)
+        x,y = wrist+direction*(5*scale)
+        oval(draw,x,y,5.9*scale,5.8*scale,SKIN,INK,max(0.8, 1.5*scale))
+        stroke(draw, [(x-3*scale,y+1*scale),(x-.5*scale,y+2*scale),(x+1*scale,y+.6*scale)],"#b67c66",max(0.7, .9*scale))
         return
     # 手掌朝外，四指分开；绕腕转动，拇指始终朝向人物。
     angle = radians(palm_angle)
+    is_right = (side > 0) if side is not None else (shoulder[0] > style.center)
     def hand_point(u,v):
-        if shoulder[0] > style.center:
+        if is_right:
             u = -u
+        u, v = u * scale, v * scale
         return wrist + (u*cos(angle)-v*sin(angle), u*sin(angle)+v*cos(angle))
-    for color, extra in ((INK,2.6),(SKIN,0)):
-        oval(draw,*hand_point(0,-4),5+opening*2+extra/2,5+opening*1.5+extra/2,color)
+    for color, extra in ((INK,2.6*scale),(SKIN,0)):
+        oval(draw,*hand_point(0,-4),(5+opening*2)*scale+extra/2,(5+opening*1.5)*scale+extra/2,color)
         for u,v,tip_x,tip_y in [(-5,-6,-8,-11),(-2,-7,-3.5,-14),(1,-7,1,-15),
                                 (4,-6,5,-13),(5,-3,9,-7)]:
             end = hand_point(u+(tip_x-u)*opening, v+(tip_y-v)*opening)
-            stroke(draw,[hand_point(u,v),end],color,3.7+extra)
-            oval(draw,*end,1.85+extra/2,1.85+extra/2,color)
+            stroke(draw,[hand_point(u,v),end],color,max(0.8, 3.7*scale+extra))
+            oval(draw,*end,1.85*scale+extra/2,1.85*scale+extra/2,color)
 
 
 def cake(draw, x, y, outfit):

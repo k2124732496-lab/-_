@@ -3,6 +3,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -164,7 +165,7 @@ namespace Xiaosiyou {
         }
 
         void Reposition() {
-            var bounds = SystemParameters.WorkArea;
+            Rect bounds = CurrentWorkArea(anchor);
             double w = ActualWidth > 1 ? ActualWidth : 160;
             double h = ActualHeight > 1 ? ActualHeight : 54;
 
@@ -187,6 +188,31 @@ namespace Xiaosiyou {
 
             Left = left;
             Top = top;
+        }
+
+        // 获取锚点窗口当前所在屏幕的工作区（DIP 坐标），支持多屏跟随。
+        static Rect CurrentWorkArea(Window target) {
+            var source = PresentationSource.FromVisual(target);
+            Matrix toDip = source != null && source.CompositionTarget != null
+                ? source.CompositionTarget.TransformFromDevice
+                : Matrix.Identity;
+            Matrix toDev = source != null && source.CompositionTarget != null
+                ? source.CompositionTarget.TransformToDevice
+                : Matrix.Identity;
+            System.Windows.Forms.Screen screen = null;
+            try {
+                Point centerDev = toDev.Transform(new Point(target.Left + target.Width * 0.5, target.Top + target.Height * 0.5));
+                screen = System.Windows.Forms.Screen.FromPoint(
+                    new System.Drawing.Point((int)Math.Round(centerDev.X), (int)Math.Round(centerDev.Y)));
+            } catch (Exception) { }
+            if (screen == null) {
+                IntPtr hwnd = new WindowInteropHelper(target).Handle;
+                if (hwnd != IntPtr.Zero) screen = System.Windows.Forms.Screen.FromHandle(hwnd);
+            }
+            if (screen == null) return SystemParameters.WorkArea;
+            var area = screen.WorkingArea;
+            return new Rect(toDip.Transform(new Point(area.Left, area.Top)),
+                toDip.Transform(new Point(area.Right, area.Bottom)));
         }
     }
 }

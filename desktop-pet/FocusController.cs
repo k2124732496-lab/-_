@@ -62,10 +62,26 @@ namespace Xiaosiyou {
                 StartFocus(new FocusConfig { Minutes = 5, Goal = "休息", MaxIntervalSec = 0 });
             }
             void PlayRestAction() {
-                if (pet.waiting == 0 && !pet.quietMode && !pet.dragging && pet.action == "idle")
-                    pet.Play(restActions[pet.random.Next(restActions.Length)], true);
+                if (!pet.IsVisible || pet.waiting != 0 || pet.quietMode || pet.dragging || pet.IsSurfaceBusy ||
+                    pet.IsMouseCaptured || pet.action != "idle" || (pet.ContextMenu != null && pet.ContextMenu.IsOpen) ||
+                    (pet.chat != null && (pet.chat.InUse || pet.chat.IsBusy))) return;
+                string next = null;
+                if (pet.life != null) {
+                    string candidate = pet.life.ChooseAction(pet.random, pet.lastIdleAction, true);
+                    if (!String.IsNullOrEmpty(candidate) && pet.timings.ContainsKey(candidate)) {
+                        next = candidate;
+                    }
+                }
+                if (String.IsNullOrEmpty(next)) {
+                    next = restActions[pet.random.Next(restActions.Length)];
+                }
+                pet.lastIdleAction = next;
+                pet.Play(next, true);
             }
             public bool Active { get { return focusSecondsLeft > 0; } }
+            public bool Resting { get { return Active && resting; } }
+            // 专注期间（含暂停）保持安静；进入休息阶段时切换为休息活跃。
+            public bool Focusing { get { return Active && !resting; } }
             public FocusController(Pet pet) {
                 this.pet = pet;
                 focusPlaque = new FocusPlaque(pet);
@@ -151,6 +167,10 @@ namespace Xiaosiyou {
             }
 
             void StartFocus(FocusConfig cfg) {
+                if (focusCts != null) {
+                    focusCts.Cancel();
+                    focusCts.Dispose();
+                }
                 focusCts = new CancellationTokenSource();
                 activeFocus = cfg;
                 // 休息只替换当前阶段，保留专注配置和用户暂停巡检的选择。
@@ -418,7 +438,7 @@ namespace Xiaosiyou {
                 }
                 RestoreFromCatchPosition();
 
-                if (quietOverriddenByFocus) {
+                if (quietOverriddenByFocus || plan == null) {
                     quietOverriddenByFocus = false;
                     if (pet.quietMode && !pet.IsMouseOver) pet.Opacity = 0.45;
                 }
@@ -435,21 +455,29 @@ namespace Xiaosiyou {
                     }
                     return;
                 }
+                string inboxHint = pet.InboxSummaryHint();
                 if (completed) {
                     string saveWarning = "";
                     try { FocusLog.Record(pet.local, goal, mins, checks, focused); }
                     catch (Exception error) { saveWarning = "本轮记录未保存：" + error.Message; }
+                    // 仅对真实完成的专注轮次发放奖励（含无巡检），不重复奖励休息、暂停或取消。
+                    string lifeBonus = (pet.life != null && mins > 0) ? pet.life.OnFocusCompleted(mins) : null;
                     pet.Notify(Cue.Complete);
                     string report = checks > 0
                         ? mins + " 分钟专注达成！巡检 " + checks + " 次，专注率 " + ((int)Math.Round(focused * 100.0 / checks)) + "%。"
                         : mins + " 分钟专注完成啦！起来喝口水、活动一下吧。";
+                    if (!String.IsNullOrEmpty(lifeBonus)) report += " " + lifeBonus;
+                    if (!String.IsNullOrEmpty(inboxHint)) report += " " + inboxHint;
                     resting = true;
                     StartFocus(plan.BreakAfter(round));
                     // 写盘失败时也继续计时，避免无人值守时停在弹窗上。
                     if (saveWarning.Length > 0) pet.bubble.Say(saveWarning, 15000);
                     else pet.bubble.Say(report + " " + activeFocus.Goal + " " + activeFocus.Minutes + " 分钟后自动继续。", 6500);
                 } else {
-                    pet.bubble.Say("好，这次专注先到这里。", 2600);
+                    string stopMsg = String.IsNullOrEmpty(inboxHint)
+                        ? "好，这次专注先到这里。"
+                        : "好，这次专注先到这里。" + inboxHint;
+                    pet.bubble.Say(stopMsg, String.IsNullOrEmpty(inboxHint) ? 2600 : 4500);
                 }
             }
 

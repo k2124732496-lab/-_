@@ -19,6 +19,13 @@ namespace Xiaosiyou {
             return now.Hour >= 22 || now.Hour < 6;
         }
 
+        // 返回本机最近一次键鼠输入至今的空闲毫秒数，不读取任何输入内容。
+        public static uint IdleMilliseconds() {
+            var info = new LastInput { Size = (uint)Marshal.SizeOf(typeof(LastInput)) };
+            if (!GetLastInputInfo(ref info)) return 0;
+            return unchecked((uint)Environment.TickCount - info.Tick);
+        }
+
         public static string Greeting(DateTime now) {
             if (Night(now)) return "这么晚还在呀，我轻一点陪你。";
             if (now.Hour < 11) return "早呀！今天想从哪件小事开始？";

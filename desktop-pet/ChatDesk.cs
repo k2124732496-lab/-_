@@ -42,6 +42,8 @@ namespace Xiaosiyou {
         const double SidebarWidth = 218;
 
         public event Action<Conversation, string> BackgroundReplyReady;
+        public event Action<Conversation> ConversationRemoved;
+        public event Action<Conversation> ConversationViewed;
         public bool IsBusy { get { return panels.Values.Any(p => p.IsBusy); } }
         public bool InUse { get { return IsActive || detached.Values.Any(w => w.IsActive); } }
 
@@ -385,12 +387,24 @@ namespace Xiaosiyou {
                 MinWidth = 380;
             }
 
+            Activated += delegate {
+                if (selected != null && !detached.ContainsKey(selected)) {
+                    AssistantDesk.ActiveConversationId = selected.Id;
+                    if (ConversationViewed != null) ConversationViewed(selected);
+                }
+            };
+
             Closing += delegate(object s, System.ComponentModel.CancelEventArgs e) {
                 SaveWindowBounds();
                 if (!shuttingDown) {
                     e.Cancel = true;
                     Hide();
                 }
+            };
+            Closed += delegate {
+                Theme.OutfitChanged -= OnOutfitChanged;
+                Theme.ThemeChanged -= OnThemeChanged;
+                files.Changed -= Reload;
             };
         }
 
@@ -636,6 +650,14 @@ namespace Xiaosiyou {
             SaveWindowBounds();
         }
 
+        public bool HasConversation(Conversation c) {
+            return c != null && files.Items.Contains(c);
+        }
+
+        public bool IsDetached(Conversation c) {
+            return c != null && detached.ContainsKey(c);
+        }
+
         public void OpenConversation(Conversation c) {
             if (c != null && files.Items.Contains(c)) {
                 Select(c);
@@ -672,9 +694,9 @@ namespace Xiaosiyou {
             bool isViewing;
             if (detached.ContainsKey(c)) {
                 var w = detached[c];
-                isViewing = w.IsVisible && w.IsActive;
+                isViewing = w.IsVisible && w.IsActive && w.WindowState != WindowState.Minimized;
             } else {
-                isViewing = IsVisible && IsActive && selected == c;
+                isViewing = IsVisible && IsActive && WindowState != WindowState.Minimized && selected == c;
             }
             if (!isViewing && BackgroundReplyReady != null) {
                 string preview = Regex.Replace((reply ?? "").Trim(), @"\s+", " ");
@@ -697,6 +719,7 @@ namespace Xiaosiyou {
                 panels[c].Removed();
                 if (detached.ContainsKey(c)) detached[c].Close();
                 panels.Remove(c);
+                if (ConversationRemoved != null) ConversationRemoved(c);
             }
             // 外部删除尚未打开面板的对话文件时，同样清除其内存中的 ADMIN 授权。
             var liveIds = new HashSet<string>(files.Items.Select(x => x.Id), StringComparer.Ordinal);
@@ -946,7 +969,12 @@ namespace Xiaosiyou {
             });
             var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             var focusBtn = Theme.ActionBtn("切换到该窗口", "external", delegate {
-                if (detached.ContainsKey(c)) detached[c].Activate();
+                if (detached.ContainsKey(c)) {
+                    var w = detached[c];
+                    if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+                    if (!w.IsVisible) w.Show();
+                    w.Activate();
+                }
             }, true);
             focusBtn.Margin = new Thickness(0, 0, 8, 0);
             var dockBtn = Theme.ActionBtn("收回主窗口", null, delegate {
@@ -975,7 +1003,14 @@ namespace Xiaosiyou {
                 string q = (searchBox.Text ?? "").Trim();
                 Panel(c).ApplySearchQuery(q);
             }
-            if (detached.ContainsKey(c)) detached[c].Activate();
+            if (c != null && detached.ContainsKey(c)) {
+                var w = detached[c];
+                if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+                if (!w.IsVisible) w.Show();
+                w.Activate();
+            } else if (c != null && IsVisible && IsActive && ConversationViewed != null) {
+                ConversationViewed(c);
+            }
         }
 
         void Detach(Conversation c) {
@@ -1069,7 +1104,10 @@ namespace Xiaosiyou {
             detached.Add(c, w);
             detachedTitles.Add(c, titleTb);
 
-            w.Activated += delegate { AssistantDesk.ActiveConversationId = c.Id; };
+            w.Activated += delegate {
+                AssistantDesk.ActiveConversationId = c.Id;
+                if (ConversationViewed != null) ConversationViewed(c);
+            };
             w.Closed += delegate {
                 host.Content = null;
                 detached.Remove(c);

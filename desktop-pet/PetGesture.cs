@@ -59,9 +59,9 @@ namespace Xiaosiyou {
         }
         static readonly Dictionary<string, PropInfo> Props = new Dictionary<string, PropInfo> {
             {"original", new PropInfo("抛橘子","抛橘子|接橘子|抛接橘子","接住啦！再抛一次！")},
-            {"white", new PropInfo("闻花香","闻花香|闻花|捧花|闻闻花","好香呀，送你一朵。")},
-            {"navy", new PropInfo("翻书","翻书|看书|读书|翻一页","翻到下一页，我们一起读。")},
-            {"star", new PropInfo("挥星杖","挥星杖|挥魔法棒|变魔法|画星星","送你一小片星光。")}
+            {"white", new PropInfo("送花","送花|递花|闻花香|闻花|捧花|闻闻花","这束花送给你，闻闻看香不香。")},
+            {"navy", new PropInfo("递书","递书|送书|翻书|看书|读书|翻一页","这页很有意思，递给你一起看。")},
+            {"star", new PropInfo("施法","施法|挥星杖|挥魔法棒|变魔法|画星星","星光魔法，送你一小片银河。")}
         };
         static PropInfo CurrentProp { get { return Props[Theme.CurrentOutfit ?? "original"]; } }
         public static readonly PetGesture Prop = new PetGesture("专属道具","专属道具|玩道具|展示道具|拿出道具","",false,12,9);
@@ -70,6 +70,8 @@ namespace Xiaosiyou {
             "慢走", "慢走|走|散步|走一走|走两步|走几步|遛弯", "我慢慢走几步。",
             false, 32, 18);
 
+        // 以下内部状态、窗沿物理与精细互动动作不进入 All，避免污染菜单与随机待机。
+        // 坐标系约定：单格 192x208，统一右向（左侧运行时镜像），脚底 y=198，抓边右手接触 x=168，垂腿坐臀 y=158，顶部悬挂手 y=14。
         public static readonly PetGesture Run = new PetGesture("小跑","","",false,0,0);
         public static readonly PetGesture Breath = new PetGesture("呼吸","","",false,0,0);
         public static readonly PetGesture Landing = new PetGesture("落地","","",false,0,0);
@@ -77,6 +79,26 @@ namespace Xiaosiyou {
         public static readonly PetGesture Thinking = new PetGesture("思考","","",false,0,0);
         public static readonly PetGesture Drag = new PetGesture("拖动","","",false,0,0);
         public static readonly PetGesture Gaze = new PetGesture("注视","","",false,0,0);
+        public static readonly PetGesture EdgeGrab = new PetGesture("抓边","","",false,0,0);
+        public static readonly PetGesture Climb = new PetGesture("攀爬","","",false,0,0);
+        public static readonly PetGesture Vault = new PetGesture("翻上窗沿","","",false,0,0);
+        public static readonly PetGesture DangleSit = new PetGesture("垂腿坐","","",false,0,0);
+        public static readonly PetGesture TopHang = new PetGesture("顶部悬挂","","",false,0,0);
+        public static readonly PetGesture Fall = new PetGesture("下落","","",false,0,0);
+        public static readonly PetGesture ShakePanic = new PetGesture("甩动慌张","","",false,0,0);
+        public static readonly PetGesture Dizzy = new PetGesture("晕眩","","",false,0,0);
+        public static readonly PetGesture Headpat = new PetGesture("连续摸头","","",false,0,0);
+        public static readonly PetGesture PokeCheek = new PetGesture("戳脸","","",false,0,0);
+        public static readonly PetGesture FlickAhoge = new PetGesture("拨呆毛","","",false,0,0);
+        public static readonly PetGesture Feed = new PetGesture("投喂","","",false,0,0);
+        public static readonly PetGesture Peek = new PetGesture("靠近探头","","",false,0,0);
+
+        // 供状态机批量登记帧间隔与按名取帧的内置动作总表（不含 All 中常规动作）。
+        public static readonly PetGesture[] BuiltIn = {
+            Run, Breath, Landing, Jump, Thinking, Drag, Gaze,
+            EdgeGrab, Climb, Vault, DangleSit, TopHang, Fall, ShakePanic, Dizzy,
+            Headpat, PokeCheek, FlickAhoge, Feed, Peek
+        };
 
         public static readonly PetGesture[] All = {
             Walk, Prop,
@@ -107,6 +129,15 @@ namespace Xiaosiyou {
                 case "散步": return Walk;
                 default: return null;
             }
+        }
+
+        // 同时检索常规动作与内置物理/互动动作，供状态机按动作名直接取用。
+        public static PetGesture FindAny(string name) {
+            var found = Find(name);
+            if (found != null) return found;
+            if (String.IsNullOrWhiteSpace(name)) return null;
+            string key = name.Trim();
+            return BuiltIn.FirstOrDefault(g => String.Equals(g.Name, key, StringComparison.Ordinal));
         }
 
         public static PetGesture Command(string text) {
