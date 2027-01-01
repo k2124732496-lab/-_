@@ -1,4 +1,4 @@
-// 管理可直接编辑的 Markdown 对话、文件名与每段对话的阅读设置。
+// 管理可直接编辑的 Markdown 对话、角色绑定、文件名与每段对话的阅读设置。
 using System;
 using System.IO;
 using System.Linq;
@@ -10,7 +10,13 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace Xiaosiyou {
     class Conversation {
+        internal const string DefaultCharacterId = "xiaosiyou";
+        string characterId = DefaultCharacterId;
         public string Id {get;set;}
+        public string CharacterId {
+            get { return characterId; }
+            set { characterId = NormalizeCharacterId(value); }
+        }
         public bool Pinned {get;set;}
         public bool Deep {get;set;}
         public bool Ocr {get;set;}
@@ -27,6 +33,10 @@ namespace Xiaosiyou {
         internal Dictionary<int, string> ReasoningByIndex = new Dictionary<int, string>();
         internal Dictionary<int, double> ThinkSecondsByIndex = new Dictionary<int, double>();
         internal Dictionary<int, WindowReadResult> ExcerptByIndex = new Dictionary<int, WindowReadResult>();
+        internal static string NormalizeCharacterId(string id) {
+            if (String.IsNullOrWhiteSpace(id)) return DefaultCharacterId;
+            return id.Trim();
+        }
         public override string ToString() { return Path.GetFileNameWithoutExtension(FilePath); }
     }
     class Conversations {
@@ -46,7 +56,8 @@ namespace Xiaosiyou {
             if(File.Exists(legacy)) {
                 var lines=local.Json.Deserialize<List<Line>>(File.ReadAllText(legacy));
                 if(lines.Count>0 && !Items.Any(c=>c.Id=="original-history")) {
-                    var c=new Conversation{Id="original-history",FilePath=Available(lines[0].content,null),Body=String.Concat(lines.Select(Section))};
+                    // 迁移旧版 history.json 始终归属原小丝侑，不随当前手动角色偏移。
+                    var c=new Conversation{Id="original-history",CharacterId=Conversation.DefaultCharacterId,FilePath=Available(lines[0].content,null),Body=String.Concat(lines.Select(Section))};
                     Write(c);Items.Add(c);
                 }
                 File.Move(legacy,legacy+"."+DateTime.UtcNow.Ticks+".bak");
@@ -68,8 +79,9 @@ namespace Xiaosiyou {
             for(int i=1;;i++){string path=Path.Combine(Folder,title+(i==1?"":"（"+i+"）")+".md");
                 if(String.Equals(path,current,StringComparison.OrdinalIgnoreCase)||!File.Exists(path))return path;}
         }
-        public Conversation Create(string title,string id=null) {
-            var c=new Conversation{Id=id??Guid.NewGuid().ToString("N"),FilePath=Available(title,null),AutoTitle=id==null,UpdatedUtc=DateTime.UtcNow};
+        public Conversation Create(string title,string id=null,string characterId=null) {
+            string boundId=Conversation.NormalizeCharacterId(String.IsNullOrWhiteSpace(characterId)?CharacterCatalog.ActiveId:characterId);
+            var c=new Conversation{Id=id??Guid.NewGuid().ToString("N"),CharacterId=boundId,FilePath=Available(title,null),AutoTitle=id==null,UpdatedUtc=DateTime.UtcNow};
             Write(c);Items.Add(c);SortItems();Notify();return c;
         }
         public void Rename(Conversation c,string title) {
@@ -164,10 +176,22 @@ namespace Xiaosiyou {
                 string raw=File.ReadAllText(path);int end=raw.IndexOf(" -->\n",StringComparison.Ordinal);
                 if(end<0){raw=raw.Replace("\r\n","\n");end=raw.IndexOf(" -->\n",StringComparison.Ordinal);}
                 Conversation meta=null;
-                if(raw.StartsWith(Prefix)&&end>=Prefix.Length)try{meta=store.Json.Deserialize<Conversation>(raw.Substring(Prefix.Length,end-Prefix.Length));}catch(ArgumentException){}
-                var c=Items.FirstOrDefault(x=>x.FilePath==path)??Items.FirstOrDefault(x=>meta!=null&&x.Id==meta.Id&&!File.Exists(x.FilePath));
-                if(c==null){c=meta??new Conversation();if(String.IsNullOrEmpty(c.Id)||Items.Any(x=>x.Id==c.Id))c.Id=Guid.NewGuid().ToString("N");Items.Add(c);changed=true;}
-                if(c.FilePath!=path){c.FilePath=path;c.AutoTitle=false;changed=true;}
+                if(raw.StartsWith(Prefix,StringComparison.Ordinal)&&end>=Prefix.Length)try{meta=store.Json.Deserialize<Conversation>(raw.Substring(Prefix.Length,end-Prefix.Length));}catch(ArgumentException){}
+                // 外部替换文件或更改头内会话/角色绑定时，不复用原实例，避免串绑定与旧面板串身份。
+                var byPath=Items.FirstOrDefault(x=>!seen.Contains(x)&&String.Equals(x.FilePath,path,StringComparison.OrdinalIgnoreCase));
+                if(byPath!=null && meta!=null){
+                    bool idChanged=!String.IsNullOrEmpty(meta.Id)&&!String.Equals(byPath.Id,meta.Id,StringComparison.Ordinal);
+                    bool roleChanged=!String.Equals(byPath.CharacterId,meta.CharacterId,StringComparison.Ordinal);
+                    if(idChanged||roleChanged)byPath=null;
+                }
+                var c=byPath??Items.FirstOrDefault(x=>!seen.Contains(x)&&meta!=null&&!String.IsNullOrEmpty(meta.Id)&&String.Equals(x.Id,meta.Id,StringComparison.Ordinal)&&String.Equals(x.CharacterId,meta.CharacterId,StringComparison.Ordinal)&&!File.Exists(x.FilePath));
+                if(c==null){
+                    // 旧档缺 CharacterId 或无头注释时默认归属原小丝侑，不主动批量回写文件。
+                    c=meta??new Conversation();
+                    if(String.IsNullOrEmpty(c.Id)||seen.Any(x=>String.Equals(x.Id,c.Id,StringComparison.Ordinal))||Items.Any(x=>!String.Equals(x.FilePath,path,StringComparison.OrdinalIgnoreCase)&&String.Equals(x.Id,c.Id,StringComparison.Ordinal)))c.Id=Guid.NewGuid().ToString("N");
+                    Items.Add(c);changed=true;
+                }
+                if(!String.Equals(c.FilePath,path,StringComparison.OrdinalIgnoreCase)){c.FilePath=path;c.AutoTitle=false;changed=true;}
                 DateTime mtime = File.GetLastWriteTimeUtc(path);
                 if(c.UpdatedUtc!=mtime){c.UpdatedUtc=mtime;changed=true;}
                 if(c.Raw!=raw){

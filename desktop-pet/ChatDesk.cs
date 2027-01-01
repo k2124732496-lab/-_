@@ -1,4 +1,4 @@
-// 对话侧栏与独立窗口共用同一份编辑面板，采用圆角无边框外壳与可折叠会话栏。
+// 对话侧栏与独立窗口共用同一份编辑面板，支持多角色会话区分、圆角无边框外壳与可折叠会话栏。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -12,12 +12,23 @@ using System.Windows.Shapes;
 
 namespace Xiaosiyou {
     class ChatDesk : Window {
+        class RoleBadgeControls {
+            public Border Container;
+            public Image Avatar;
+            public TextBlock Label;
+        }
+
+        class DetachedHeader {
+            public TextBlock TitleText;
+            public RoleBadgeControls RoleBadge;
+        }
+
         readonly Conversations files;
         readonly LocalChat store;
-        readonly Action<string> animate;
+        readonly Action<Conversation, string> animate;
         readonly Dictionary<Conversation, ChatWindow> panels = new Dictionary<Conversation, ChatWindow>();
         readonly Dictionary<Conversation, Window> detached = new Dictionary<Conversation, Window>();
-        readonly Dictionary<Conversation, TextBlock> detachedTitles = new Dictionary<Conversation, TextBlock>();
+        readonly Dictionary<Conversation, DetachedHeader> detachedHeaders = new Dictionary<Conversation, DetachedHeader>();
 
         readonly Border sidePanel = new Border();
         readonly ListBox list = new ListBox();
@@ -26,10 +37,13 @@ namespace Xiaosiyou {
         readonly TextBlock searchEmpty = new TextBlock();
         readonly ContentControl page = new ContentControl();
         readonly TextBlock currentTitle = new TextBlock();
+        readonly RoleBadgeControls selectedRoleBadge;
         readonly Button focusChip = new Button();
         readonly TextBlock focusLabel = new TextBlock();
         Action focusStopAction;
         readonly Image brandAvatar;
+        readonly TextBlock brandNameText;
+        readonly Button addBtn;
         readonly Ellipse presenceHalo;
 
         Conversation selected;
@@ -44,10 +58,21 @@ namespace Xiaosiyou {
         public event Action<Conversation, string> BackgroundReplyReady;
         public event Action<Conversation> ConversationRemoved;
         public event Action<Conversation> ConversationViewed;
-        public bool IsBusy { get { return panels.Values.Any(p => p.IsBusy); } }
+        // 仅统计当前活跃角色的会话面板，避免后台其他角色等待回复阻塞当前桌宠。
+        public bool IsBusy {
+            get {
+                string activeId = Conversation.NormalizeCharacterId(CharacterCatalog.ActiveId);
+                return panels.Any(pair => pair.Value.IsBusy && String.Equals(Conversation.NormalizeCharacterId(pair.Key.CharacterId), activeId, StringComparison.Ordinal));
+            }
+        }
         public bool InUse { get { return IsActive || detached.Values.Any(w => w.IsActive); } }
 
-        public ChatDesk(LocalChat local, Action<string> play) {
+        // 兼容既有仅接收动作名回调的调用方。
+        public ChatDesk(LocalChat local, Action<string> play)
+            : this(local, play == null ? (Action<Conversation, string>)null : delegate(Conversation c, string signal) { play(signal); }) {
+        }
+
+        public ChatDesk(LocalChat local, Action<Conversation, string> play) {
             store = local;
             animate = play;
             files = new Conversations(store);
@@ -96,7 +121,7 @@ namespace Xiaosiyou {
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(2, 0, 0, 10)
             };
-            var brandBadge = Theme.AvatarBadge(30, Theme.AvatarHead);
+            var brandBadge = Theme.AvatarBadge(30, ResolveCharacterHead(CharacterCatalog.ActiveId));
             brandAvatar = brandBadge.Child as Image;
             brandRow.Children.Add(brandBadge);
 
@@ -105,14 +130,17 @@ namespace Xiaosiyou {
                 Margin = new Thickness(9, 0, 6, 0)
             };
             var wordmarkTop = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            wordmarkTop.Children.Add(new TextBlock {
-                Text = "小丝侑",
+            brandNameText = new TextBlock {
+                Text = ResolveCharacterName(CharacterCatalog.ActiveId),
                 FontFamily = Theme.SerifFont,
                 FontSize = 16.5,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
+                MaxWidth = 112,
+                TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            wordmarkTop.Children.Add(brandNameText);
 
             var presenceBox = new Grid {
                 Width = 14,
@@ -163,12 +191,13 @@ namespace Xiaosiyou {
             Theme.ChromeInteractive(brandRow);
             sideTop.Children.Add(brandRow);
 
-            var addBtn = Theme.ActionBtn("新建对话", "plus", delegate {
+            addBtn = Theme.ActionBtn("新建对话", "plus", delegate {
                 Select(files.Create("新对话"));
             }, true);
             addBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
             Theme.ChromeInteractive(addBtn);
             sideTop.Children.Add(addBtn);
+            SyncActiveBrand();
 
             var searchWrap = new Border {
                 Background = Theme.Surface,
@@ -339,7 +368,7 @@ namespace Xiaosiyou {
             Theme.ChromeInteractive(pinTopBtn);
             rightActions.Children.Add(pinTopBtn);
 
-            var settingsBtn = BuildSettingsButton(this);
+            var settingsBtn = BuildSettingsButton(this, delegate { return selected; });
             settingsBtn.Margin = new Thickness(0, 0, 6, 0);
             Theme.ChromeInteractive(settingsBtn);
             rightActions.Children.Add(settingsBtn);
@@ -364,13 +393,18 @@ namespace Xiaosiyou {
             DockPanel.SetDock(toggleSideBtn, Dock.Left);
             leftTop.Children.Add(toggleSideBtn);
 
+            selectedRoleBadge = BuildRoleBadge();
+            selectedRoleBadge.Container.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(selectedRoleBadge.Container, Dock.Left);
+            leftTop.Children.Add(selectedRoleBadge.Container);
+
             currentTitle.FontFamily = Theme.SerifFont;
             currentTitle.FontSize = 15;
             currentTitle.FontWeight = FontWeights.SemiBold;
             currentTitle.Foreground = Theme.Ink;
             currentTitle.TextTrimming = TextTrimming.CharacterEllipsis;
             currentTitle.VerticalAlignment = VerticalAlignment.Center;
-            currentTitle.Margin = new Thickness(10, 0, 12, 0);
+            currentTitle.Margin = new Thickness(8, 0, 12, 0);
             leftTop.Children.Add(currentTitle);
 
             mainDock.Children.Add(page);
@@ -543,6 +577,8 @@ namespace Xiaosiyou {
             SyncPinButton();
             SyncReadabilityButton();
             PopulateList();
+            UpdateSelectedHeader();
+            UpdateAllDetachedHeaders();
         }
 
         void OnOutfitChanged() {
@@ -550,11 +586,159 @@ namespace Xiaosiyou {
                 Dispatcher.BeginInvoke(new Action(OnOutfitChanged));
                 return;
             }
-            if (brandAvatar != null) brandAvatar.Source = Theme.AvatarHead;
+            // 手动切角色或刷新资源包时，仅同步侧栏新建提示与各会话自身角色的展示，不改绑已有对话。
+            SyncActiveBrand();
             if (presenceHalo != null) presenceHalo.Fill = Theme.RadialGlow(Theme.Accent.Color, 0.45);
+            PopulateList();
+            UpdateSelectedHeader();
+            UpdateAllDetachedHeaders();
         }
 
-        Button BuildSettingsButton(Window owner) {
+        static string ResolveCharacterName(string id) {
+            string normalized = Conversation.NormalizeCharacterId(id);
+            string name = CharacterCatalog.Name(normalized);
+            if (!String.IsNullOrWhiteSpace(name)) return name;
+            return String.Equals(normalized, Conversation.DefaultCharacterId, StringComparison.Ordinal) ? "小丝侑" : normalized;
+        }
+
+        static string ResolveCharacterLabel(string id, out bool missing) {
+            string normalized = Conversation.NormalizeCharacterId(id);
+            missing = !CharacterCatalog.Available(normalized);
+            string name = ResolveCharacterName(normalized);
+            return missing ? (name + "（未安装）") : name;
+        }
+
+        static ImageSource ResolveCharacterHead(string id) {
+            string normalized = Conversation.NormalizeCharacterId(id);
+            return CharacterCatalog.Head(normalized) ?? Theme.AvatarHead;
+        }
+
+        static string FormatDetachedTitle(Conversation c) {
+            bool missing;
+            return ResolveCharacterLabel(c.CharacterId, out missing) + " · " + c.ToString();
+        }
+
+        static RoleBadgeControls BuildRoleBadge() {
+            var avatarBox = Theme.AvatarBadge(18, Theme.AvatarHead);
+            avatarBox.Margin = new Thickness(0, 0, 5, 0);
+            var label = new TextBlock {
+                FontSize = 11.5 * Theme.UiScale,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center,
+                MaxWidth = 110,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(avatarBox);
+            row.Children.Add(label);
+            var container = new Border {
+                CornerRadius = new CornerRadius(11),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4, 2, 8, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = row
+            };
+            return new RoleBadgeControls {
+                Container = container,
+                Avatar = avatarBox.Child as Image,
+                Label = label
+            };
+        }
+
+        static void ApplyRoleBadge(RoleBadgeControls badge, string characterId) {
+            if (badge == null) return;
+            string normalized = Conversation.NormalizeCharacterId(characterId);
+            bool missing;
+            string label = ResolveCharacterLabel(normalized, out missing);
+            bool isBuiltIn = String.Equals(normalized, Conversation.DefaultCharacterId, StringComparison.Ordinal);
+            if (badge.Avatar != null) badge.Avatar.Source = ResolveCharacterHead(normalized);
+            badge.Label.Text = label;
+            badge.Label.FontSize = 11.5 * Theme.UiScale;
+            if (missing) {
+                badge.Container.Background = Theme.DangerSoft;
+                badge.Container.BorderBrush = Theme.Danger;
+                badge.Label.Foreground = Theme.Danger;
+                badge.Container.ToolTip = "该对话绑定的角色包当前未安装（角色 ID：" + normalized + "）";
+            } else if (isBuiltIn) {
+                badge.Container.Background = Theme.Sidebar;
+                badge.Container.BorderBrush = Theme.Border;
+                badge.Label.Foreground = Theme.Ink;
+                badge.Container.ToolTip = "当前对话角色：" + label;
+            } else {
+                badge.Container.Background = Theme.AccentSoft;
+                badge.Container.BorderBrush = Theme.AccentSoftBorder;
+                badge.Label.Foreground = Theme.AccentInk;
+                badge.Container.ToolTip = "当前对话角色：" + label + "（" + normalized + "）";
+            }
+        }
+
+        void SyncActiveBrand() {
+            string activeId = Conversation.NormalizeCharacterId(CharacterCatalog.ActiveId);
+            string activeName = ResolveCharacterName(activeId);
+            if (brandAvatar != null) brandAvatar.Source = ResolveCharacterHead(activeId);
+            if (brandNameText != null) brandNameText.Text = activeName;
+            if (addBtn != null) addBtn.ToolTip = "以当前角色「" + activeName + "」新建对话";
+        }
+
+        void UpdateSelectedHeader() {
+            if (selected == null) {
+                currentTitle.Text = "新对话";
+                if (selectedRoleBadge != null) selectedRoleBadge.Container.Visibility = Visibility.Collapsed;
+                Title = ResolveCharacterName(CharacterCatalog.ActiveId) + " · 对话";
+                return;
+            }
+            currentTitle.Text = selected.ToString();
+            if (selectedRoleBadge != null) {
+                selectedRoleBadge.Container.Visibility = Visibility.Visible;
+                ApplyRoleBadge(selectedRoleBadge, selected.CharacterId);
+            }
+            Title = ResolveCharacterName(selected.CharacterId) + " · 对话";
+        }
+
+        void UpdateDetachedHeader(Conversation c) {
+            if (c == null) return;
+            Window w;
+            if (detached.TryGetValue(c, out w)) {
+                w.Title = FormatDetachedTitle(c);
+            }
+            DetachedHeader header;
+            if (detachedHeaders.TryGetValue(c, out header)) {
+                header.TitleText.Text = c.ToString();
+                ApplyRoleBadge(header.RoleBadge, c.CharacterId);
+            }
+        }
+
+        void UpdateAllDetachedHeaders() {
+            foreach (var c in detached.Keys) UpdateDetachedHeader(c);
+        }
+
+        void OpenPersonaFile(Window owner, Conversation conv) {
+            string roleId = conv != null
+                ? Conversation.NormalizeCharacterId(conv.CharacterId)
+                : Conversation.NormalizeCharacterId(CharacterCatalog.ActiveId);
+            if (String.Equals(roleId, Conversation.DefaultCharacterId, StringComparison.Ordinal)) {
+                Process.Start("notepad.exe", "\"" + store.PersonaPath + "\"");
+                return;
+            }
+            if (!Regex.IsMatch(roleId, "^[a-z][a-z0-9_-]{0,47}$")) {
+                Ui.Alert(owner, "无法编辑人物设定", "角色标识无效：" + roleId);
+                return;
+            }
+            string dir = System.IO.Path.Combine(store.DataDirectory, "Characters", roleId);
+            string path = System.IO.Path.Combine(dir, "Memory.md");
+            if (!System.IO.File.Exists(path)) {
+                SkinPack main = CharacterCatalog.Main(roleId);
+                if (main == null) {
+                    Ui.Alert(owner, "无法编辑人物设定", "该角色包当前未安装，且没有已保存的个人人设文件。");
+                    return;
+                }
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(path, main.Persona ?? "", new System.Text.UTF8Encoding(false));
+            }
+            Process.Start("notepad.exe", "\"" + path + "\"");
+        }
+
+        Button BuildSettingsButton(Window owner, Func<Conversation> currentConversation) {
             var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var ic = Theme.Icon("settings", 13, Theme.Muted);
             ic.Margin = new Thickness(0, 0, 5, 0);
@@ -576,9 +760,12 @@ namespace Xiaosiyou {
                 foreach (var p in panels.Values) p.Sync();
             });
             AddMenuItem(owner, menu, "专注账本与本周统计", "clock", delegate { FocusLog.Show(owner, store); });
-            AddMenuItem(owner, menu, "编辑人物设定 · Memory.md", "edit", delegate {
-                try { Process.Start("notepad.exe", "\"" + store.PersonaPath + "\""); } catch (Exception) { }
-            });
+            var personaItem = Theme.MenuEntry("编辑人物设定 · Memory.md", "edit");
+            personaItem.Click += delegate {
+                try { OpenPersonaFile(owner, currentConversation != null ? currentConversation() : null); }
+                catch (Exception ex) { Ui.Alert(owner, "操作失败", ex.Message); }
+            };
+            menu.Items.Add(personaItem);
             AddMenuItem(owner, menu, "查看或删除长期记忆", "list", delegate {
                 Ui.Memories(owner, store);
             });
@@ -613,6 +800,11 @@ namespace Xiaosiyou {
             menu.Opened += delegate {
                 summaryToggle.IsChecked = !store.Ui.DisableSummary;
                 enterToggle.IsChecked = store.Ui.EnterToSend;
+                Conversation conv = currentConversation != null ? currentConversation() : null;
+                string roleId = conv != null ? conv.CharacterId : CharacterCatalog.ActiveId;
+                var row = personaItem.Header as StackPanel;
+                var label = row != null ? row.Children.OfType<TextBlock>().FirstOrDefault() : null;
+                if (label != null) label.Text = "编辑人物设定 · " + ResolveCharacterName(roleId);
             };
 
             btn.ContextMenu = menu;
@@ -708,7 +900,11 @@ namespace Xiaosiyou {
         ChatWindow Panel(Conversation c) {
             ChatWindow panel;
             if (!panels.TryGetValue(c, out panel)) {
-                panel = new ChatWindow(store, animate, files, c, NotifyReplyReady);
+                Conversation bound = c;
+                Action<string> playForConv = delegate(string signal) {
+                    if (animate != null) animate(bound, signal);
+                };
+                panel = new ChatWindow(store, playForConv, files, c, NotifyReplyReady);
                 panels.Add(c, panel);
             }
             return panel;
@@ -728,15 +924,16 @@ namespace Xiaosiyou {
             }
             foreach (var pair in panels) {
                 pair.Value.Sync();
-                if (detached.ContainsKey(pair.Key)) {
-                    string name = pair.Key.ToString();
-                    detached[pair.Key].Title = name;
-                    TextBlock tb;
-                    if (detachedTitles.TryGetValue(pair.Key, out tb)) tb.Text = name;
-                }
+                UpdateDetachedHeader(pair.Key);
             }
 
-            if (!files.Items.Contains(selected)) selected = files.Items.FirstOrDefault();
+            if (selected != null && !files.Items.Contains(selected)) {
+                string oldPath = selected.FilePath;
+                selected = files.Items.FirstOrDefault(x => String.Equals(x.FilePath, oldPath, StringComparison.OrdinalIgnoreCase))
+                    ?? files.Items.FirstOrDefault();
+            } else if (selected == null) {
+                selected = files.Items.FirstOrDefault();
+            }
 
             PopulateList();
             Display();
@@ -750,9 +947,11 @@ namespace Xiaosiyou {
             int matches = 0;
             foreach (var c in files.Items) {
                 if (query.Length > 0) {
+                    bool missingRole;
                     bool hitTitle = c.ToString().IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
                     bool hitBody = (c.Body ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
-                    if (!hitTitle && !hitBody) continue;
+                    bool hitRole = ResolveCharacterLabel(c.CharacterId, out missingRole).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!hitTitle && !hitBody && !hitRole) continue;
                 }
                 matches++;
                 var rowItem = BuildSidebarItem(c);
@@ -765,18 +964,35 @@ namespace Xiaosiyou {
         }
 
         ListBoxItem BuildSidebarItem(Conversation c) {
+            bool missingRole;
+            string roleLabel = ResolveCharacterLabel(c.CharacterId, out missingRole);
+            bool isBuiltIn = String.Equals(Conversation.NormalizeCharacterId(c.CharacterId), Conversation.DefaultCharacterId, StringComparison.Ordinal);
+
             var item = new ListBoxItem {
                 Style = Theme.StyleOf("SidebarListBoxItemStyle"),
                 Tag = c,
-                ToolTip = c.ToString() + "（双击独立开窗）"
+                ToolTip = c.ToString() + " · " + roleLabel + "（双击独立开窗）"
             };
 
             var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var roleAvatar = Theme.AvatarBadge(24, ResolveCharacterHead(c.CharacterId));
+            roleAvatar.VerticalAlignment = VerticalAlignment.Top;
+            roleAvatar.Margin = new Thickness(0, 2, 8, 0);
+            if (missingRole) {
+                roleAvatar.BorderBrush = Theme.Danger;
+                roleAvatar.Opacity = 0.65;
+            }
+            Grid.SetColumn(roleAvatar, 0);
+            Grid.SetRow(roleAvatar, 0);
+            Grid.SetRowSpan(roleAvatar, 2);
+            grid.Children.Add(roleAvatar);
 
             var titleRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
             if (c.Pinned) {
@@ -792,12 +1008,11 @@ namespace Xiaosiyou {
                 FontSize = 13 * Theme.UiScale
             };
             titleRow.Children.Add(title);
-            Grid.SetColumn(titleRow, 0);
+            Grid.SetColumn(titleRow, 1);
             Grid.SetRow(titleRow, 0);
             grid.Children.Add(titleRow);
 
-            var metaRow = new StackPanel {
-                Orientation = Orientation.Horizontal,
+            var metaRow = new DockPanel {
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 2, 0, 0)
             };
@@ -809,8 +1024,29 @@ namespace Xiaosiyou {
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 5, 0)
                 };
+                DockPanel.SetDock(liveDot, Dock.Left);
                 metaRow.Children.Add(liveDot);
             }
+            var roleTag = new Border {
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(4, 0, 4, 1),
+                Margin = new Thickness(0, 0, 5, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = missingRole ? Theme.DangerSoft : (isBuiltIn ? Theme.Paper : Theme.AccentSoft),
+                BorderBrush = missingRole ? Theme.Danger : (isBuiltIn ? Theme.Border : Theme.AccentSoftBorder),
+                Child = new TextBlock {
+                    Text = roleLabel,
+                    FontSize = 10 * Theme.UiScale,
+                    Foreground = missingRole ? Theme.Danger : (isBuiltIn ? (Theme.HighContrast ? Theme.Ink : Theme.Muted) : Theme.AccentInk),
+                    MaxWidth = 72,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            DockPanel.SetDock(roleTag, Dock.Left);
+            metaRow.Children.Add(roleTag);
+
             int turns = (c.Lines.Count + 1) / 2;
             string metaSummary = FormatRelativeTime(c.UpdatedUtc) + " · " + (turns > 0 ? turns + " 轮" : "新对话");
             metaRow.Children.Add(new TextBlock {
@@ -820,7 +1056,7 @@ namespace Xiaosiyou {
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            Grid.SetColumn(metaRow, 0);
+            Grid.SetColumn(metaRow, 1);
             Grid.SetRow(metaRow, 1);
             grid.Children.Add(metaRow);
 
@@ -828,7 +1064,7 @@ namespace Xiaosiyou {
             if (curQuery.Length > 0) {
                 var snippet = BuildSearchSnippet(c.Body, curQuery);
                 if (snippet != null) {
-                    Grid.SetColumn(snippet, 0);
+                    Grid.SetColumn(snippet, 1);
                     Grid.SetRow(snippet, 2);
                     grid.Children.Add(snippet);
                 }
@@ -850,7 +1086,7 @@ namespace Xiaosiyou {
             }, true, 22, 11);
             hoverActions.Children.Add(editBtn);
             hoverActions.Children.Add(delBtn);
-            Grid.SetColumn(hoverActions, 1);
+            Grid.SetColumn(hoverActions, 2);
             Grid.SetRow(hoverActions, 0);
             Grid.SetRowSpan(hoverActions, 3);
             grid.Children.Add(hoverActions);
@@ -927,7 +1163,7 @@ namespace Xiaosiyou {
         }
 
         void Display() {
-            currentTitle.Text = selected != null ? selected.ToString() : "新对话";
+            UpdateSelectedHeader();
             if (selected == null) {
                 page.Content = null;
                 return;
@@ -943,6 +1179,8 @@ namespace Xiaosiyou {
         }
 
         FrameworkElement BuildDetachedPlaceholder(Conversation c) {
+            bool missingRole;
+            string roleLabel = ResolveCharacterLabel(c.CharacterId, out missingRole);
             var card = new Border {
                 Background = Theme.Surface,
                 BorderBrush = Theme.Border,
@@ -954,7 +1192,7 @@ namespace Xiaosiyou {
             };
             var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             stack.Children.Add(new TextBlock {
-                Text = "「" + c.ToString() + "」正在独立窗口中打开",
+                Text = "「" + c.ToString() + "」（" + roleLabel + "）正在独立窗口中打开",
                 FontSize = 15,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
@@ -1021,7 +1259,7 @@ namespace Xiaosiyou {
             if (selected == c) page.Content = null;
 
             var w = new Window {
-                Title = c.ToString(),
+                Title = FormatDetachedTitle(c),
                 Width = 560,
                 MinWidth = 400,
                 Height = Height,
@@ -1074,7 +1312,7 @@ namespace Xiaosiyou {
             Theme.ChromeInteractive(pinWinBtn);
             right.Children.Add(pinWinBtn);
 
-            var settingsBtn = BuildSettingsButton(w);
+            var settingsBtn = BuildSettingsButton(w, delegate { return c; });
             settingsBtn.Margin = new Thickness(0, 0, 4, 0);
             Theme.ChromeInteractive(settingsBtn);
             right.Children.Add(settingsBtn);
@@ -1085,6 +1323,12 @@ namespace Xiaosiyou {
             Theme.ChromeInteractive(closeBtn);
             right.Children.Add(minBtn);
             right.Children.Add(closeBtn);
+
+            var roleBadge = BuildRoleBadge();
+            roleBadge.Container.Margin = new Thickness(0, 0, 8, 0);
+            ApplyRoleBadge(roleBadge, c.CharacterId);
+            DockPanel.SetDock(roleBadge.Container, Dock.Left);
+            topRow.Children.Add(roleBadge.Container);
 
             var titleTb = new TextBlock {
                 Text = c.ToString(),
@@ -1102,7 +1346,7 @@ namespace Xiaosiyou {
             dock.Children.Add(host);
 
             detached.Add(c, w);
-            detachedTitles.Add(c, titleTb);
+            detachedHeaders.Add(c, new DetachedHeader { TitleText = titleTb, RoleBadge = roleBadge });
 
             w.Activated += delegate {
                 AssistantDesk.ActiveConversationId = c.Id;
@@ -1111,7 +1355,7 @@ namespace Xiaosiyou {
             w.Closed += delegate {
                 host.Content = null;
                 detached.Remove(c);
-                detachedTitles.Remove(c);
+                detachedHeaders.Remove(c);
                 if (files.Items.Contains(c)) Display();
             };
             w.Show();

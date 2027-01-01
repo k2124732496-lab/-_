@@ -60,7 +60,7 @@ foreach ($outfit in $outfits) {
     }
 }
 
-$refs = @('System.Net.Http','System.Web.Extensions','System.Security','System.Xaml','System.Runtime','System.Runtime.InteropServices.WindowsRuntime','System.Runtime.WindowsRuntime','WPF\System.Speech','WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework','WPF\UIAutomationTypes','WPF\UIAutomationClient')
+$refs = @('System.IO.Compression','System.Net.Http','System.Web.Extensions','System.Security','System.Xaml','System.Runtime','System.Runtime.InteropServices.WindowsRuntime','System.Runtime.WindowsRuntime','WPF\System.Speech','WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework','WPF\UIAutomationTypes','WPF\UIAutomationClient')
 $target = '/target:winexe'
 if ($Test) {
     $target = '/target:exe'
@@ -112,5 +112,5 @@ if ($Test) {
     }
     return
 }
-& $csc @arguments @sources
+& $csc @arguments /main:Xiaosiyou.Pet @sources
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -64,7 +64,7 @@ def save_preview(output_dir, config, sheets, idle_frames, walks):
                    duration=durations, loop=0, disposal=2)
     save_stage_previews(output_dir, config, sheets, idle_frames, font)
     save_climb_preview(output_dir, config, sheets, font)
-    save_vault_preview(output_dir, config, sheets, idle_frames, font)
+    save_vault_preview(output_dir, config, sheets, idle_frames, walks, font)
 
 
 def save_stage_previews(output_dir, config, sheets, idle_frames, font):
@@ -198,7 +198,7 @@ def save_climb_preview(output_dir, config, sheets, font):
                  duration=durs, loop=0, disposal=2)
 
 
-def save_vault_preview(output_dir, config, sheets, idle_frames, font):
+def save_vault_preview(output_dir, config, sheets, idle_frames, walks, font):
     """输出独立的四套并排侧身翻窗连贯预览：抓墙 -> 爬一周期 -> 短翻窗 -> 侧步走 -> 转身 -> 屈膝落座。"""
     grab_e, climb_e = config.get("抓边"), config.get("攀爬")
     vault_e, walk_e, sit_e = config.get("翻上窗沿"), config.get("慢走"), config.get("垂腿坐")
@@ -235,6 +235,24 @@ def save_vault_preview(output_dir, config, sheets, idle_frames, font):
     walk_clips = load_scaled(walk_e)
     sit_clips = load_scaled(sit_e)
 
+    vault_segs = vault_e.get("segments")
+    if not isinstance(vault_segs, dict):
+        raise ValueError("翻上窗沿缺少 segments 配置")
+    vault_total = len(vault_e["frames"])
+
+    def read_segment(key):
+        seg = vault_segs.get(key)
+        if not isinstance(seg, list) or len(seg) != 2:
+            raise ValueError(f"翻上窗沿的分段 {key} 缺失或格式无效")
+        start, count = int(seg[0]), int(seg[1])
+        if start < 0 or count <= 0 or start + count > vault_total:
+            raise ValueError(f"翻上窗沿的分段 {key} 范围 [{start}, {count}] 超出总帧数 {vault_total}")
+        return start, count
+
+    vault_start, vault_count = read_segment("vault")
+    turn_start, turn_count = read_segment("turnRight")
+    sit_start, sit_count = read_segment("sit")
+
     climb_count = len(climb_e["frames"])
     climb_durs = [40 if (k % 16) in (0, 2, 3, 5, 7, 8, 10, 11, 13, 15) else 30 for k in range(climb_count)]
     steps = []
@@ -245,32 +263,45 @@ def save_vault_preview(output_dir, config, sheets, idle_frames, font):
         u = k / climb_count
         py = grab_y - round(CLIMB_CYCLE_PX * climb_cycle_progress(u) * scale_y)
         steps.append(("攀爬", [c[k] for c in climb_clips], 0, py, climb_durs[k]))
-    # 3) 纯侧身短翻窗 0..19（按实际脚底锚点两段提身：8..10 帧踏沿承重，10..14 帧伸膝起身）
-    for k in range(20):
-        t = k / 19.0
-        u = t * 19.0
+    # 3) 纯侧身短翻窗（总时长默认 600ms 均分，按归一化 8/19、10/19、14/19 节点两段提身）
+    vault_total_ms = 600
+    lift1_end, lift2_start, lift2_end = 8.0 / 19.0, 10.0 / 19.0, 14.0 / 19.0
+    for k in range(vault_count):
+        t = 1.0 if vault_count <= 1 else k / (vault_count - 1.0)
         hx = min(1.0, 0.08 * ease(t / 0.34) + 0.92 * ease((t - 0.22) / 0.64))
-        lift1 = ease(u / 8.0)
-        lift2 = ease((u - 10.0) / 4.0)
+        lift1 = ease(t / lift1_end)
+        lift2 = ease((t - lift2_start) / (lift2_end - lift2_start))
         dx = round(corner_dx * hx)
         py = round(vault_start_y + (step_y - vault_start_y) * lift1 + (stand_y - step_y) * lift2)
-        steps.append(("短翻窗", [c[k] for c in vault_clips], dx, py, 30))
-    # 4) 侧步走到安全区（复用慢走循环 8..39，按步长同步相位）
+        dur = max(1, round((k + 1) * vault_total_ms / vault_count) - round(k * vault_total_ms / vault_count))
+        steps.append(("短翻窗", [c[vault_start + k] for c in vault_clips], dx, py, dur))
+    # 4) 侧步走到安全区（按 100DIP 宽 72DIP/秒折算速度，按各服装实际慢走周期与步距采样）
     walk_dist = safe_dx - corner_dx
-    stride_px = 64.0 * scale_x
-    walk_steps = 12
+    walk_speed_px = sprite_w * (72.0 / 100.0)
+    walk_total_ms = max(1, round(walk_dist * 1000.0 / walk_speed_px)) if walk_dist > 0 else 0
+    walk_steps = max(1, round(walk_total_ms / 20.0)) if walk_total_ms > 0 else 0
+    walk_meta = []
+    for outfit in OUTFITS:
+        root = walks[outfit]
+        walk_meta.append((len(root["lead"]) - 1, len(root["cycle"]) - 1, root["cycle"][-1] * scale_x))
     for k in range(1, walk_steps + 1):
         u = k / walk_steps
-        dx = corner_dx + round(walk_dist * u)
-        wf = 8 + (int((walk_dist * u / stride_px) * 32.0) % 32)
-        steps.append(("侧步入安全区", [c[wf] for c in walk_clips], dx, stand_y, 35))
-    # 5) 独立回正转身 20..23 -> 6) 专用屈膝落座 28..35 -> 7) 垂腿坐停留
-    for k in range(20, 24):
-        steps.append(("回正转身", [c[k] for c in vault_clips], safe_dx, stand_y, 60))
-    for j in range(8):
-        s = ease(j / 7.0)
+        dist = walk_dist * u
+        dx = corner_dx + round(dist)
+        dur = max(1, round(k * walk_total_ms / walk_steps) - round((k - 1) * walk_total_ms / walk_steps))
+        row_sprites = []
+        for clip, (cycle_start, cycle_len, stride_px) in zip(walk_clips, walk_meta):
+            wf = cycle_start + (int((dist / stride_px) * cycle_len) % cycle_len) if (cycle_len > 0 and stride_px > 0) else cycle_start
+            row_sprites.append(clip[max(0, min(wf, len(clip) - 1))])
+        steps.append(("侧步入安全区", row_sprites, dx, stand_y, dur))
+    # 5) 独立回正转身 -> 6) 专用屈膝落座 -> 7) 垂腿坐停留
+    for k in range(turn_start, turn_start + turn_count):
+        steps.append(("回正转身", [c[k] for c in vault_clips], safe_dx, stand_y, vault_e["delays"][k]))
+    for j in range(sit_count):
+        s = 1.0 if sit_count <= 1 else ease(j / (sit_count - 1.0))
         py = round(stand_y + (sit_y - stand_y) * s)
-        steps.append(("屈膝落座", [c[28 + j] for c in vault_clips], safe_dx, py, 35))
+        idx = sit_start + j
+        steps.append(("屈膝落座", [c[idx] for c in vault_clips], safe_dx, py, vault_e["delays"][idx]))
     steps.append(("垂腿坐定", [c[0] for c in sit_clips], safe_dx, sit_y, 560))
 
     imgs, durs = [], []

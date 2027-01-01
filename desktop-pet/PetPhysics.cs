@@ -109,9 +109,8 @@ namespace Xiaosiyou {
         const double EdgeContactYRatio = 108.0 / 208.0;
         // 侧身攀爬完整双步周期上升源像素（单次发力 25px × 2），与 ledge_frames.CLIMB_CYCLE_PX 严格同步。
         const double ClimbCycleSourcePx = 50.0;
-        // 短翻窗横向跨距比例与慢走单周期步长（源像素，匹配 walk_frames 32 帧循环步态）。
+        // 短翻窗横向跨距比例与侧步/转身/落座节奏参数。
         const double VaultCornerShiftRatio = 0.48;
-        const double WalkCycleSourcePx = 64.0;
         const double VaultWalkSpeedDipPerSec = 72.0;
         const double VaultTurnDurationSec = 0.24;
         const double VaultSitDurationSec = 0.28;
@@ -179,6 +178,15 @@ namespace Xiaosiyou {
 
         public bool GravityEnabled { get; set; }
         public bool WindowClimbEnabled { get; set; }
+        public bool SurfaceJumpEnabled { get; set; }
+        public bool EdgeGrabEnabled { get; set; }
+        public bool TopHangEnabled { get; set; }
+        public bool ClimbEnabled { get; set; }
+        public bool VaultEnabled { get; set; }
+        public bool WalkEnabled { get; set; }
+        public bool DangleSitEnabled { get; set; }
+        public bool DizzyEnabled { get; set; }
+        public string WalkTrackName { get; set; }
 
         public PetPhysicsState State { get { return state; } }
         public SurfaceKind AttachedSurface { get { return attachedSurface; } }
@@ -208,6 +216,20 @@ namespace Xiaosiyou {
                 return vaultWalkPhase - Math.Floor(vaultWalkPhase);
             }
         }
+        // 跳向目标表面的顶点对齐飞行相位（0..0.5 为上升段，0.5..1 为下落段），非跳跃态返回 0。
+        public double JumpProgress {
+            get {
+                if (state != PetPhysicsState.JumpingToSurface) return 0.0;
+                double t = stateDuration > 0.01 ? Clamp(stateTimer / stateDuration, 0.0, 1.0) : 1.0;
+                double tApex = targetArcHeight > 0.01
+                    ? Clamp(0.5 - (targetEndY - targetStartY) / (8.0 * targetArcHeight), 0.01, 0.99)
+                    : 0.5;
+                if (t <= tApex) {
+                    return Clamp(0.5 * (t / tApex), 0.0, 0.5);
+                }
+                return Clamp(0.5 + 0.5 * ((t - tApex) / (1.0 - tApex)), 0.5, 1.0);
+            }
+        }
         // 攀爬周期归一化相位（0..1），供视图层选取最接近物理相位的动作帧实现手脚锁墙。
         public double ClimbProgress {
             get {
@@ -234,6 +256,15 @@ namespace Xiaosiyou {
             config = physicsConfig ?? new PetPhysicsConfig();
             GravityEnabled = true;
             WindowClimbEnabled = true;
+            SurfaceJumpEnabled = true;
+            EdgeGrabEnabled = true;
+            TopHangEnabled = true;
+            ClimbEnabled = true;
+            VaultEnabled = true;
+            WalkEnabled = true;
+            DangleSitEnabled = true;
+            DizzyEnabled = true;
+            WalkTrackName = "original";
         }
 
         public PetPhysicsEngine(WindowSurfaceTracker surfaceTracker)
@@ -277,6 +308,22 @@ namespace Xiaosiyou {
             return false;
         }
 
+        // 清理攀爬、翻窗与跳向目标的进行中状态。
+        void ClearMotionProgress() {
+            climbPhase = 0.0;
+            windowClimbCycleDip = 0.0;
+            windowClimbTargetCycles = 0;
+            vaultSubPhase = VaultSubPhase.None;
+            vaultWalkPhase = 0.0;
+            targetSurface = SurfaceKind.None;
+            targetWindow = IntPtr.Zero;
+            targetWindowBounds = Rect.Empty;
+            targetClimbOnArrive = false;
+            targetSitOnArrive = false;
+            stateTimer = 0.0;
+            stateDuration = 0.0;
+        }
+
         // 静默解除旧的窗口/边缘跟随与物理状态（用于主动换位、缩放、切衣）。
         public void DetachQuietly(double left, double top, double petWidth, double petHeight, double petScale) {
             SyncGeometry(left, top, petWidth, petHeight, petScale);
@@ -288,11 +335,7 @@ namespace Xiaosiyou {
             attachedWindowBounds = Rect.Empty;
             attachedSurface = GravityEnabled ? SurfaceKind.ScreenBottom : SurfaceKind.None;
             state = GravityEnabled ? PetPhysicsState.Grounded : PetPhysicsState.FreeFloat;
-            climbPhase = 0.0;
-            windowClimbCycleDip = 0.0;
-            windowClimbTargetCycles = 0;
-            vaultSubPhase = VaultSubPhase.None;
-            vaultWalkPhase = 0.0;
+            ClearMotionProgress();
             panicTimer = 0.0;
             dizzyTimer = 0.0;
             dizzyPending = false;
@@ -310,11 +353,7 @@ namespace Xiaosiyou {
             ignoreWindowsUntilFloor = false;
             attachedWindow = IntPtr.Zero;
             attachedWindowBounds = Rect.Empty;
-            climbPhase = 0.0;
-            windowClimbCycleDip = 0.0;
-            windowClimbTargetCycles = 0;
-            vaultSubPhase = VaultSubPhase.None;
-            vaultWalkPhase = 0.0;
+            ClearMotionProgress();
             panicTimer = 0.0;
             dizzyTimer = 0.0;
             dizzyPending = false;
@@ -343,11 +382,7 @@ namespace Xiaosiyou {
             attachedWindowBounds = Rect.Empty;
             attachedSurface = SurfaceKind.None;
             state = PetPhysicsState.Dragging;
-            climbPhase = 0.0;
-            windowClimbCycleDip = 0.0;
-            windowClimbTargetCycles = 0;
-            vaultSubPhase = VaultSubPhase.None;
-            vaultWalkPhase = 0.0;
+            ClearMotionProgress();
             panicTimer = 0.0;
             dizzyTimer = 0.0;
             dizzyPending = false;
@@ -438,7 +473,7 @@ namespace Xiaosiyou {
                 attachedWindow = IntPtr.Zero;
                 forceGravityUntilLand = false;
                 if (dizzyPending) {
-                    dizzyTimer = config.DizzyDurationSec;
+                    if (DizzyEnabled) dizzyTimer = config.DizzyDurationSec;
                     dizzyPending = false;
                 }
                 return BuildResult(true, false, false, false, false);
@@ -467,7 +502,7 @@ namespace Xiaosiyou {
             // 轻放：优先吸附附近屏幕边或可见窗口外沿，否则轻柔下落。
             if (TrySnapGentleDrop(work, toDip, out justLanded)) {
                 if (dizzyPending && (state == PetPhysicsState.Grounded || state == PetPhysicsState.DangleSit)) {
-                    dizzyTimer = config.DizzyDurationSec;
+                    if (DizzyEnabled) dizzyTimer = config.DizzyDurationSec;
                     dizzyPending = false;
                 }
                 return BuildResult(true, justLanded, false, false, false);
@@ -532,6 +567,7 @@ namespace Xiaosiyou {
 
         // 显式入口：在窗口顶边切换垂腿坐（臀部 y=158 对齐窗沿）。
         public bool TryDangleSit() {
+            if (!DangleSitEnabled) return false;
             if (attachedSurface != SurfaceKind.WindowTop || attachedWindow == IntPtr.Zero) return false;
             if (state != PetPhysicsState.Grounded && state != PetPhysicsState.DangleSit) return false;
             state = PetPhysicsState.DangleSit;
@@ -551,7 +587,8 @@ namespace Xiaosiyou {
 
         // 显式入口：主动跳上当前屏幕一个可见普通窗口顶边（不依赖重力开关）。
         public bool TryJumpToWindow(Matrix toDip, Random random, bool sitAfterLand) {
-            if (!WindowClimbEnabled || state == PetPhysicsState.Dragging) return false;
+            if (!WindowClimbEnabled || !SurfaceJumpEnabled || state == PetPhysicsState.Dragging) return false;
+            if (sitAfterLand && (!DangleSitEnabled || !VaultEnabled)) return false;
             Random rng = random ?? new Random();
             Rect work = tracker.GetWorkAreaDip(CenterPoint(), toDip);
             IList<SurfaceSpan> spans = tracker.QueryVisibleSurfaces(toDip, work, width, height, true);
@@ -570,7 +607,7 @@ namespace Xiaosiyou {
             double landCenterX = chosen.SpanStart + spanMargin +
                 rng.NextDouble() * Math.Max(1.0, chosen.SpanEnd - chosen.SpanStart - spanMargin * 2.0);
             double endX = landCenterX - width * 0.5;
-            double endY = chosen.EdgeCoord - (sitAfterLand ? HipYOffset : FootYOffset);
+            double endY = chosen.EdgeCoord - FootYOffset;
 
             StartBallisticJump(SurfaceKind.WindowTop, chosen.WindowHandle, chosen.WindowBoundsDip,
                 endX, endY, false, sitAfterLand);
@@ -579,12 +616,14 @@ namespace Xiaosiyou {
 
         public bool TryJumpToWindow(Matrix toDip, Random random) {
             Random rng = random ?? new Random();
-            return TryJumpToWindow(toDip, rng, rng.Next(2) == 0);
+            bool sit = DangleSitEnabled && VaultEnabled && rng.Next(2) == 0;
+            return TryJumpToWindow(toDip, rng, sit);
         }
 
         // 显式入口：主动跳向并攀爬普通窗口左右外沿，爬顶后翻上窗沿。
         public bool TryClimbWindow(Matrix toDip, Random random) {
-            if (!WindowClimbEnabled || state == PetPhysicsState.Dragging) return false;
+            if (!WindowClimbEnabled || !SurfaceJumpEnabled || !EdgeGrabEnabled ||
+                !ClimbEnabled || !VaultEnabled || !WalkEnabled || state == PetPhysicsState.Dragging) return false;
             Random rng = random ?? new Random();
             Rect work = tracker.GetWorkAreaDip(CenterPoint(), toDip);
             IList<SurfaceSpan> spans = tracker.QueryVisibleSurfaces(toDip, work, width, height, true);
@@ -606,15 +645,21 @@ namespace Xiaosiyou {
             double endY = Clamp(grabY - height * EdgeContactYRatio, work.Top, work.Bottom - FootYOffset);
 
             StartBallisticJump(chosen.Kind, chosen.WindowHandle, chosen.WindowBoundsDip,
-                endX, endY, true, rng.Next(2) == 0);
+                endX, endY, true, DangleSitEnabled && rng.Next(2) == 0);
             return true;
         }
 
         // 显式入口：跳向屏幕顶边或左右边进行悬挂、滑落或攀爬。
         public bool TryHangScreenEdge(SurfaceKind edge, Matrix toDip, bool climbAfterHang) {
-            if (state == PetPhysicsState.Dragging) return false;
+            if (!SurfaceJumpEnabled || state == PetPhysicsState.Dragging) return false;
             if (edge != SurfaceKind.ScreenTop && edge != SurfaceKind.ScreenLeft && edge != SurfaceKind.ScreenRight) {
                 return false;
+            }
+            if (edge == SurfaceKind.ScreenTop) {
+                if (!TopHangEnabled) return false;
+            } else {
+                if (!EdgeGrabEnabled) return false;
+                if (climbAfterHang && (!ClimbEnabled || !TopHangEnabled)) return false;
             }
             Rect work = tracker.GetWorkAreaDip(CenterPoint(), toDip);
             double endX = posX;
@@ -644,7 +689,7 @@ namespace Xiaosiyou {
             }
             Random rng = random ?? new Random();
 
-            if (attachedSurface == SurfaceKind.WindowTop && state == PetPhysicsState.Grounded && rng.Next(3) == 0) {
+            if (attachedSurface == SurfaceKind.WindowTop && state == PetPhysicsState.Grounded && DangleSitEnabled && rng.Next(3) == 0) {
                 return TryDangleSit();
             }
             if (state == PetPhysicsState.DangleSit) {
@@ -654,23 +699,28 @@ namespace Xiaosiyou {
             }
 
             int roll = rng.Next(100);
-            if (WindowClimbEnabled && roll < 42) {
+            if (WindowClimbEnabled && SurfaceJumpEnabled && roll < 42) {
                 if (TryJumpToWindow(toDip, rng)) return true;
             }
-            if (WindowClimbEnabled && roll < 76) {
+            if (WindowClimbEnabled && SurfaceJumpEnabled && EdgeGrabEnabled && ClimbEnabled && VaultEnabled && WalkEnabled && roll < 76) {
                 if (TryClimbWindow(toDip, rng)) return true;
             }
-            if (roll < 90) {
-                SurfaceKind[] edges = { SurfaceKind.ScreenTop, SurfaceKind.ScreenLeft, SurfaceKind.ScreenRight };
-                SurfaceKind pick = edges[rng.Next(edges.Length)];
-                bool climb = pick != SurfaceKind.ScreenTop && rng.Next(2) == 0;
+            if (SurfaceJumpEnabled && (TopHangEnabled || EdgeGrabEnabled) && roll < 90) {
+                var edges = new List<SurfaceKind>(3);
+                if (TopHangEnabled) edges.Add(SurfaceKind.ScreenTop);
+                if (EdgeGrabEnabled) {
+                    edges.Add(SurfaceKind.ScreenLeft);
+                    edges.Add(SurfaceKind.ScreenRight);
+                }
+                SurfaceKind pick = edges[rng.Next(edges.Count)];
+                bool climb = pick != SurfaceKind.ScreenTop && ClimbEnabled && TopHangEnabled && rng.Next(2) == 0;
                 return TryHangScreenEdge(pick, toDip, climb);
             }
-            if (attachedSurface == SurfaceKind.WindowTop) {
+            if (attachedSurface == SurfaceKind.WindowTop && SurfaceJumpEnabled) {
                 ReleaseSupport();
                 return true;
             }
-            return WindowClimbEnabled && TryJumpToWindow(toDip, rng);
+            return WindowClimbEnabled && SurfaceJumpEnabled && TryJumpToWindow(toDip, rng);
         }
 
         // 给 PetWalk 提供当前可水平行走的 Left 范围（窗口顶边自动避开标题栏按钮）。
@@ -795,7 +845,7 @@ namespace Xiaosiyou {
             if (vy < 0.0 && nextY + TopHandYOffset <= work.Top) {
                 posX = Clamp(nextX, work.Left + 8.0, work.Right - width - 8.0);
                 posY = work.Top - TopHandYOffset;
-                if (Math.Abs(vy) >= 160.0 * sRatio) {
+                if (TopHangEnabled && Math.Abs(vy) >= 160.0 * sRatio) {
                     AttachEdgeHang(SurfaceKind.ScreenTop, IntPtr.Zero, Rect.Empty, false);
                     return BuildResult(true, false, false, false, false);
                 }
@@ -807,7 +857,7 @@ namespace Xiaosiyou {
             if (vx < 0.0 && nextX + ScreenHandXOffset(-1) <= work.Left) {
                 posX = work.Left - ScreenHandXOffset(-1);
                 posY = Clamp(nextY, work.Top - TopHandYOffset, work.Bottom - FootYOffset);
-                if (work.Bottom - (posY + FootYOffset) >= height * 0.35) {
+                if (EdgeGrabEnabled && work.Bottom - (posY + FootYOffset) >= height * 0.35) {
                     facingDirection = -1;
                     AttachEdgeHang(SurfaceKind.ScreenLeft, IntPtr.Zero, Rect.Empty, false);
                     return BuildResult(true, false, false, false, false);
@@ -817,7 +867,7 @@ namespace Xiaosiyou {
             } else if (vx > 0.0 && nextX + ScreenHandXOffset(1) >= work.Right) {
                 posX = work.Right - ScreenHandXOffset(1);
                 posY = Clamp(nextY, work.Top - TopHandYOffset, work.Bottom - FootYOffset);
-                if (work.Bottom - (posY + FootYOffset) >= height * 0.35) {
+                if (EdgeGrabEnabled && work.Bottom - (posY + FootYOffset) >= height * 0.35) {
                     facingDirection = 1;
                     AttachEdgeHang(SurfaceKind.ScreenRight, IntPtr.Zero, Rect.Empty, false);
                     return BuildResult(true, false, false, false, false);
@@ -855,7 +905,7 @@ namespace Xiaosiyou {
                 forceGravityUntilLand = false;
                 ignoreWindowsUntilFloor = false;
                 if (dizzyPending) {
-                    dizzyTimer = config.DizzyDurationSec;
+                    if (DizzyEnabled) dizzyTimer = config.DizzyDurationSec;
                     dizzyPending = false;
                 }
                 return BuildResult(true, true, hard, false, false);
@@ -887,6 +937,9 @@ namespace Xiaosiyou {
             posY = targetStartY + (targetEndY - targetStartY) * t - 4.0 * targetArcHeight * t * (1.0 - t);
 
             if (t < 1.0) {
+                if (Math.Abs(targetEndX - posX) > 6.0) {
+                    facingDirection = targetEndX > posX ? 1 : -1;
+                }
                 return BuildResult(false, false, false, false, false);
             }
 
@@ -904,11 +957,22 @@ namespace Xiaosiyou {
                 attachedSpanEnd = safeR;
                 tracker.ResetOcclusionCheck();
                 posX = Clamp(posX, safeL - width * 0.5, safeR - width * 0.5);
-                posY = curBounds.Top - (targetSitOnArrive ? HipYOffset : FootYOffset);
-                state = targetSitOnArrive ? PetPhysicsState.DangleSit : PetPhysicsState.Grounded;
+                posY = curBounds.Top - FootYOffset;
                 vx = 0.0;
                 vy = 0.0;
                 forceGravityUntilLand = false;
+                if (targetSitOnArrive) {
+                    // 跳向窗顶并要求落座时先按脚底落稳，再回正朝向进入现有屈膝落座阶段。
+                    facingDirection = 1;
+                    state = PetPhysicsState.Vaulting;
+                    vaultSubPhase = VaultSubPhase.SitDown;
+                    vaultSafeEndX = posX;
+                    vaultWalkPhase = 0.0;
+                    stateTimer = 0.0;
+                    stateDuration = VaultSitDurationSec;
+                    return BuildResult(true, false, false, false, false);
+                }
+                state = PetPhysicsState.Grounded;
                 return BuildResult(true, true, false, false, true);
             }
 
@@ -1009,7 +1073,7 @@ namespace Xiaosiyou {
                 attachedWindowBounds = Rect.Empty;
                 forceGravityUntilLand = false;
                 if (dizzyPending) {
-                    dizzyTimer = config.DizzyDurationSec;
+                    if (DizzyEnabled) dizzyTimer = config.DizzyDurationSec;
                     dizzyPending = false;
                 }
                 return BuildResult(true, true, false, false, false);
@@ -1171,8 +1235,13 @@ namespace Xiaosiyou {
                 posY = standY;
                 double diff = vaultSafeEndX - posX;
                 double step = VaultWalkSpeedDipPerSec * ScaleRatio * dt;
-                double strideDip = Math.Max(8.0, width * (WalkCycleSourcePx / 192.0));
+                double strideSourcePx = PetWalk.CycleStride(WalkTrackName);
+                double strideDip = Math.Max(8.0, width * (strideSourcePx / 192.0));
                 if (Math.Abs(diff) <= step + 0.5) {
+                    if (Math.Abs(diff) > 0.5) {
+                        facingDirection = diff >= 0.0 ? 1 : -1;
+                        vaultWalkPhase += Math.Abs(diff) / strideDip;
+                    }
                     posX = vaultSafeEndX;
                     vaultSubPhase = VaultSubPhase.TurnToFront;
                     stateTimer = 0.0;
@@ -1207,10 +1276,10 @@ namespace Xiaosiyou {
                 vx = 0.0;
                 vy = 0.0;
                 forceGravityUntilLand = false;
-                return BuildResult(true, true, false, false, true);
+                return BuildResult(true, false, false, false, true);
             }
 
-            // SitDown：仅当本次翻窗带有落座意图时，站稳面向正面后再屈膝下坐至臀沿锚点。
+            // SitDown：站稳面向正面后屈膝下坐至臀沿锚点（翻窗带落座意图或跳向窗顶落座共用）。
             stateTimer += dt;
             double sitT = stateDuration > 0.01 ? Clamp(stateTimer / stateDuration, 0.0, 1.0) : 1.0;
             posX = Clamp(posX, safeL - width * 0.5, safeR - width * 0.5);
@@ -1225,7 +1294,7 @@ namespace Xiaosiyou {
             vx = 0.0;
             vy = 0.0;
             forceGravityUntilLand = false;
-            return BuildResult(true, true, false, false, true);
+            return BuildResult(true, false, false, false, true);
         }
 
         void BeginVaultOntoWindowTop(Rect winBounds, double safeL, double safeR, bool fromLeft) {
@@ -1269,7 +1338,13 @@ namespace Xiaosiyou {
             double extraLift = Clamp(dist * 0.20, 32.0 * ScaleRatio, 130.0 * ScaleRatio);
             targetArcHeight = Math.Max(26.0 * ScaleRatio, (posY + endY) * 0.5 - (minTop - extraLift));
 
-            if (Math.Abs(endX - posX) > 6.0) facingDirection = endX > posX ? 1 : -1;
+            if (Math.Abs(endX - posX) > 6.0) {
+                facingDirection = endX > posX ? 1 : -1;
+            } else if (surface == SurfaceKind.WindowLeft || surface == SurfaceKind.ScreenRight) {
+                facingDirection = 1;
+            } else if (surface == SurfaceKind.WindowRight || surface == SurfaceKind.ScreenLeft) {
+                facingDirection = -1;
+            }
             state = PetPhysicsState.JumpingToSurface;
             stateTimer = 0.0;
             vx = 0.0;
@@ -1308,21 +1383,21 @@ namespace Xiaosiyou {
             double centerX = posX + width * 0.5;
             double footY = posY + FootYOffset;
 
-            if (posY + TopHandYOffset <= work.Top + snap) {
+            if (TopHangEnabled && posY + TopHandYOffset <= work.Top + snap) {
                 posX = Clamp(posX, work.Left + 12.0, work.Right - width - 12.0);
                 posY = work.Top - TopHandYOffset;
                 AttachEdgeHang(SurfaceKind.ScreenTop, IntPtr.Zero, Rect.Empty, false);
                 return true;
             }
 
-            if (posX + ScreenHandXOffset(-1) <= work.Left + snap && work.Bottom - footY >= height * 0.30) {
+            if (EdgeGrabEnabled && posX + ScreenHandXOffset(-1) <= work.Left + snap && work.Bottom - footY >= height * 0.30) {
                 facingDirection = -1;
                 posX = work.Left - ScreenHandXOffset(-1);
                 AttachEdgeHang(SurfaceKind.ScreenLeft, IntPtr.Zero, Rect.Empty, false);
                 return true;
             }
 
-            if (posX + ScreenHandXOffset(1) >= work.Right - snap && work.Bottom - footY >= height * 0.30) {
+            if (EdgeGrabEnabled && posX + ScreenHandXOffset(1) >= work.Right - snap && work.Bottom - footY >= height * 0.30) {
                 facingDirection = 1;
                 posX = work.Right - ScreenHandXOffset(1);
                 AttachEdgeHang(SurfaceKind.ScreenRight, IntPtr.Zero, Rect.Empty, false);
@@ -1341,17 +1416,19 @@ namespace Xiaosiyou {
                 }
             }
 
-            for (int i = 0; i < spans.Count; i++) {
-                SurfaceSpan s = spans[i];
-                if (s.Kind != SurfaceKind.WindowLeft && s.Kind != SurfaceKind.WindowRight) continue;
-                int dir = s.Kind == SurfaceKind.WindowLeft ? 1 : -1;
-                double handX = posX + HandXOffset(dir);
-                double contactY = posY + height * EdgeContactYRatio;
-                if (contactY >= s.SpanStart && contactY <= s.SpanEnd && Math.Abs(handX - s.EdgeCoord) <= snap) {
-                    facingDirection = dir;
-                    posX = s.EdgeCoord - HandXOffset(dir);
-                    AttachEdgeHang(s.Kind, s.WindowHandle, s.WindowBoundsDip, false);
-                    return true;
+            if (EdgeGrabEnabled) {
+                for (int i = 0; i < spans.Count; i++) {
+                    SurfaceSpan s = spans[i];
+                    if (s.Kind != SurfaceKind.WindowLeft && s.Kind != SurfaceKind.WindowRight) continue;
+                    int dir = s.Kind == SurfaceKind.WindowLeft ? 1 : -1;
+                    double handX = posX + HandXOffset(dir);
+                    double contactY = posY + height * EdgeContactYRatio;
+                    if (contactY >= s.SpanStart && contactY <= s.SpanEnd && Math.Abs(handX - s.EdgeCoord) <= snap) {
+                        facingDirection = dir;
+                        posX = s.EdgeCoord - HandXOffset(dir);
+                        AttachEdgeHang(s.Kind, s.WindowHandle, s.WindowBoundsDip, false);
+                        return true;
+                    }
                 }
             }
 
@@ -1385,7 +1462,7 @@ namespace Xiaosiyou {
             state = sit ? PetPhysicsState.DangleSit : PetPhysicsState.Grounded;
             forceGravityUntilLand = false;
             if (dizzyPending) {
-                dizzyTimer = config.DizzyDurationSec;
+                if (DizzyEnabled) dizzyTimer = config.DizzyDurationSec;
                 dizzyPending = false;
             }
         }
@@ -1451,9 +1528,7 @@ namespace Xiaosiyou {
                 case PetPhysicsState.Dragging: return PetPhysicsPose.Drag;
                 case PetPhysicsState.DangleSit: return PetPhysicsPose.DangleSit;
                 case PetPhysicsState.Airborne: return vy < -60.0 ? PetPhysicsPose.JumpUp : PetPhysicsPose.Fall;
-                case PetPhysicsState.JumpingToSurface:
-                    double t = stateDuration > 0.01 ? stateTimer / stateDuration : 1.0;
-                    return t < 0.55 ? PetPhysicsPose.JumpUp : PetPhysicsPose.Fall;
+                case PetPhysicsState.JumpingToSurface: return PetPhysicsPose.JumpUp;
                 case PetPhysicsState.EdgeHang:
                     return attachedSurface == SurfaceKind.ScreenTop ? PetPhysicsPose.TopHang : PetPhysicsPose.EdgeGrab;
                 case PetPhysicsState.EdgeSlide: return PetPhysicsPose.EdgeGrab;

@@ -55,6 +55,47 @@ namespace Xiaosiyou {
             }
         }
 
+        // 同步当前角色的表面物理能力，缺图时逐步禁攀爬/吸墙/跳窗但保留重力落地。
+        void SyncSurfaceCapabilities() {
+            if (surfacePhysics == null) return;
+            surfacePhysics.WalkTrackName = outfit;
+            surfacePhysics.SurfaceJumpEnabled = HasRoleAnimation(PetGesture.Jump);
+            surfacePhysics.EdgeGrabEnabled = HasRoleAnimation(PetGesture.EdgeGrab);
+            surfacePhysics.TopHangEnabled = HasRoleAnimation(PetGesture.TopHang);
+            surfacePhysics.ClimbEnabled = HasRoleAnimation(PetGesture.Climb);
+            surfacePhysics.VaultEnabled = HasRoleAnimation(PetGesture.Vault);
+            surfacePhysics.WalkEnabled = HasRoleAnimation(PetGesture.Walk);
+            surfacePhysics.DangleSitEnabled = HasRoleAnimation(PetGesture.DangleSit);
+            surfacePhysics.DizzyEnabled = HasRoleClip(PetGesture.Dizzy);
+        }
+
+        bool CanRoleClimbWindow() {
+            return HasRoleAnimation(PetGesture.Jump) && HasRoleAnimation(PetGesture.EdgeGrab) &&
+                HasRoleAnimation(PetGesture.Climb) && HasRoleAnimation(PetGesture.Vault) &&
+                HasRoleAnimation(PetGesture.Walk);
+        }
+
+        bool CanRoleClimbScreenEdge() {
+            return HasRoleAnimation(PetGesture.Jump) && HasRoleAnimation(PetGesture.EdgeGrab) &&
+                HasRoleAnimation(PetGesture.Climb) && HasRoleAnimation(PetGesture.TopHang);
+        }
+
+        bool CanRoleTopHang() {
+            return HasRoleAnimation(PetGesture.Jump) && HasRoleAnimation(PetGesture.TopHang);
+        }
+
+        bool CanRoleJumpSit() {
+            return HasRoleAnimation(PetGesture.Jump) && HasRoleAnimation(PetGesture.Vault) &&
+                HasRoleAnimation(PetGesture.DangleSit);
+        }
+
+        bool CanRoleExploreSurface() {
+            if (!IsRoleGated()) return true;
+            if (HasRoleAnimation(PetGesture.Jump)) return true;
+            return surfacePhysics != null && surfacePhysics.AttachedSurface == SurfaceKind.WindowTop &&
+                HasRoleAnimation(PetGesture.DangleSit);
+        }
+
         // 初始化物理引擎、事件监听、清理钩子与右键“窗口互动”子菜单。
         void InitSurfaces(ContextMenu menu) {
             if (surfaceInitialized) return;
@@ -63,6 +104,7 @@ namespace Xiaosiyou {
             surfaceTracker = new WindowSurfaceTracker();
             surfacePhysics = new PetPhysicsEngine(surfaceTracker, new PetPhysicsConfig());
             surfacePhysics.GravityEnabled = IsGravityOn();
+            SyncSurfaceCapabilities();
             surfacePhysics.SyncGeometry(Left, Top, Width, Height, petScale);
 
             LocationChanged += OnSurfaceLocationChanged;
@@ -81,6 +123,7 @@ namespace Xiaosiyou {
             deferredSurfaceAction = null;
             ResetSurfacePoseState();
             surfacePhysics.GravityEnabled = IsGravityOn();
+            SyncSurfaceCapabilities();
             surfacePhysics.SyncGeometry(Left, Top, Width, Height, petScale);
             surfacePhysics.BeginDrag(Left, Top);
         }
@@ -91,6 +134,7 @@ namespace Xiaosiyou {
             if (surfacePhysics == null) return false;
             bool gravityOn = IsGravityOn();
             surfacePhysics.GravityEnabled = gravityOn;
+            SyncSurfaceCapabilities();
             Matrix toDip = GetSurfaceToDip();
             PhysicsStepResult res = surfacePhysics.EndDrag(Left, Top, toDip);
 
@@ -134,7 +178,7 @@ namespace Xiaosiyou {
         bool PanicDragFrame() {
             if (!dragging || surfacePhysics == null) return false;
             PetPhysicsPose pose = surfacePhysics.SampleDrag(Left, Top);
-            if (pose == PetPhysicsPose.ShakePanic) {
+            if (pose == PetPhysicsPose.ShakePanic && HasRoleClip(PetGesture.ShakePanic)) {
                 DrawLoopingSurfaceClip(PetGesture.ShakePanic, surfacePhysics.FacingDirection < 0, dragTime.ElapsedMilliseconds);
                 return true;
             }
@@ -163,6 +207,7 @@ namespace Xiaosiyou {
             if (surfacePhysics == null || dragging || waiting > 0 || quietMode || !IsVisible) return false;
             if (focus != null && focus.Focusing) return false;
             if (IsSurfaceBusy) return true;
+            if (!CanRoleExploreSurface()) return false;
 
             bool resting = focus != null && focus.Resting;
             if (life != null && !life.CanExplore(resting)) return false;
@@ -173,6 +218,7 @@ namespace Xiaosiyou {
             if (random.Next(100) >= chance) return false;
 
             surfacePhysics.GravityEnabled = IsGravityOn();
+            SyncSurfaceCapabilities();
             surfacePhysics.SyncGeometry(Left, Top, Width, Height, petScale);
             if (!surfacePhysics.TryStartAutonomousAction(GetSurfaceToDip(), random)) return false;
 
@@ -247,6 +293,17 @@ namespace Xiaosiyou {
             toFloor.Click += delegate { TriggerReturnToFloor(); };
             sub.Items.Add(toFloor);
 
+            sub.SubmenuOpened += delegate {
+                jumpWin.IsEnabled = HasRoleAnimation(PetGesture.Jump);
+                climbWin.IsEnabled = CanRoleClimbWindow();
+                bool onWin = surfacePhysics != null && surfacePhysics.AttachedSurface == SurfaceKind.WindowTop;
+                sitWin.IsEnabled = onWin ? HasRoleAnimation(PetGesture.DangleSit) : CanRoleJumpSit();
+                bool canClimbEdge = CanRoleClimbScreenEdge();
+                climbLeft.IsEnabled = canClimbEdge;
+                climbRight.IsEnabled = canClimbEdge;
+                topHang.IsEnabled = CanRoleTopHang();
+            };
+
             int insertAt = menu.Items.Count;
             if (insertAt >= 2) {
                 var last = menu.Items[insertAt - 1] as MenuItem;
@@ -259,6 +316,7 @@ namespace Xiaosiyou {
 
         void TriggerJumpToWindow(bool sitAfterLand) {
             if (!PrepareManualSurfaceTrigger()) return;
+            if (!HasRoleAnimation(PetGesture.Jump) || (sitAfterLand && !CanRoleJumpSit())) return;
             if (!surfacePhysics.TryJumpToWindow(GetSurfaceToDip(), random, sitAfterLand)) {
                 bubble.Say("附近没有合适的普通窗口可以跳上去哦。", 2800);
                 return;
@@ -268,6 +326,7 @@ namespace Xiaosiyou {
 
         void TriggerClimbWindow() {
             if (!PrepareManualSurfaceTrigger()) return;
+            if (!CanRoleClimbWindow()) return;
             if (!surfacePhysics.TryClimbWindow(GetSurfaceToDip(), random)) {
                 bubble.Say("没有找到留出外沿空间的普通窗口呢。", 2800);
                 return;
@@ -277,15 +336,21 @@ namespace Xiaosiyou {
 
         void TriggerDangleSitOnWindow() {
             if (!PrepareManualSurfaceTrigger()) return;
-            if (surfacePhysics.AttachedSurface == SurfaceKind.WindowTop && surfacePhysics.TryDangleSit()) {
+            if (surfacePhysics.AttachedSurface == SurfaceKind.WindowTop &&
+                HasRoleAnimation(PetGesture.DangleSit) && surfacePhysics.TryDangleSit()) {
                 EnterActiveSurfaceAction(true);
                 return;
             }
+            if (!CanRoleJumpSit()) return;
             TriggerJumpToWindow(true);
         }
 
         void TriggerScreenEdge(SurfaceKind edge, bool climbAfterHang) {
             if (!PrepareManualSurfaceTrigger()) return;
+            if (edge == SurfaceKind.ScreenTop ? !CanRoleTopHang()
+                : (climbAfterHang ? !CanRoleClimbScreenEdge() : !(HasRoleAnimation(PetGesture.Jump) && HasRoleAnimation(PetGesture.EdgeGrab)))) {
+                return;
+            }
             if (!surfacePhysics.TryHangScreenEdge(edge, GetSurfaceToDip(), climbAfterHang)) return;
             EnterActiveSurfaceAction(true);
         }
@@ -307,6 +372,7 @@ namespace Xiaosiyou {
         bool PrepareManualSurfaceTrigger() {
             if (surfacePhysics == null || dragging || waiting > 0) return false;
             surfacePhysics.GravityEnabled = IsGravityOn();
+            SyncSurfaceCapabilities();
             surfacePhysics.SyncGeometry(Left, Top, Width, Height, petScale);
             return true;
         }
@@ -334,6 +400,7 @@ namespace Xiaosiyou {
             action = "surface";
             frame = 0;
             if (clearDeferred) deferredSurfaceAction = null;
+            if (surfacePhysics != null) surfacePhysics.WalkTrackName = outfit;
             ResetSurfacePoseState();
             StartSurfaceTick();
         }
@@ -383,6 +450,7 @@ namespace Xiaosiyou {
 
             Matrix toDip = GetSurfaceToDip();
             surfacePhysics.GravityEnabled = IsGravityOn();
+            SyncSurfaceCapabilities();
 
             bool wasHard = IsHardSurfaceTransition;
             bool wasBusy = IsSurfaceBusy;
@@ -449,7 +517,7 @@ namespace Xiaosiyou {
                 return;
             }
 
-            // 晕眩等非着陆强状态自然结束。
+            // 翻上站稳、晕眩等非着陆强状态自然结束。
             if (wasHard && !IsHardSurfaceTransition) {
                 if (!res.NeedsTick) StopSurfaceTick();
                 SavePetPosition();
@@ -477,7 +545,7 @@ namespace Xiaosiyou {
         void HandleSurfaceLanded(PhysicsStepResult res) {
             ApplySurfacePosition(res.Left, res.Top);
 
-            if (res.SuggestedPose == PetPhysicsPose.Dizzy) {
+            if (res.SuggestedPose == PetPhysicsPose.Dizzy && HasRoleClip(PetGesture.Dizzy)) {
                 SavePetPosition();
                 RenderSurfacePose(PetPhysicsPose.Dizzy, res.FlipHorizontal);
                 return;
@@ -567,33 +635,33 @@ namespace Xiaosiyou {
             surfacePoseFrame = -1;
             surfacePoseFlipped = false;
             surfacePoseClock.Reset();
+            SyncSurfaceCapabilities();
         }
 
         void RenderSurfacePose(PetPhysicsPose pose, bool flipHorizontal) {
             PetGesture clip = MapPhysicsPose(pose);
             if (clip == null) return;
-            bool effectiveFlip = flipHorizontal;
+            bool effectiveFlip = (!IsRoleGated() || HasRoleClip(clip)) && flipHorizontal;
             int idx;
 
             if (pose == PetPhysicsPose.Vault && surfacePhysics != null && surfacePhysics.State == PetPhysicsState.Vaulting) {
-                // 翻窗四段映射：0..19 短翻窗(镜像) -> 慢走循环 8..39(镜像) -> 20..23右转/24..27左转(不镜像防刘海跳变) -> 28..35 屈膝落座。
+                // 翻窗四段映射：短翻窗(镜像) -> 慢走循环(镜像) -> 右/左回正转身(不镜像防刘海跳变) -> 屈膝落座。
                 VaultSubPhase sub = surfacePhysics.CurrentVaultPhase;
                 if (sub == VaultSubPhase.WalkToSafe) {
                     clip = PetGesture.Walk;
-                    int cycleIdx = ((int)Math.Floor(surfacePhysics.VaultWalkProgress * 32.0)) % 32;
-                    if (cycleIdx < 0) cycleIdx += 32;
-                    idx = 8 + cycleIdx;
+                    int cycleStart = PetWalk.CycleStart(outfit);
+                    int cycleCount = PetWalk.CycleCount(outfit);
+                    int cycleIdx = cycleCount > 0 ? ((int)Math.Floor(surfacePhysics.VaultWalkProgress * cycleCount)) % cycleCount : 0;
+                    if (cycleIdx < 0) cycleIdx += cycleCount;
+                    idx = cycleStart + cycleIdx;
                 } else if (sub == VaultSubPhase.TurnToFront) {
-                    int baseIdx = flipHorizontal ? 24 : 20;
-                    int step = (int)Math.Min(3, Math.Floor(surfacePhysics.VaultProgress * 4.0));
-                    idx = baseIdx + Math.Max(0, step);
+                    idx = clip.Segment(flipHorizontal ? "turnLeft" : "turnRight").FrameAt(surfacePhysics.VaultProgress);
                     effectiveFlip = false;
                 } else if (sub == VaultSubPhase.SitDown) {
-                    int step = (int)Math.Min(7, Math.Round(surfacePhysics.VaultProgress * 7.0));
-                    idx = 28 + Math.Max(0, step);
+                    idx = clip.Segment("sit").FrameAt(surfacePhysics.VaultProgress);
                     effectiveFlip = false;
                 } else {
-                    idx = (int)Math.Min(19, Math.Round(surfacePhysics.VaultProgress * 19.0));
+                    idx = clip.Segment("vault").FrameAt(surfacePhysics.VaultProgress);
                 }
                 if (clip != surfacePoseClip) {
                     surfacePoseClip = clip;
@@ -604,7 +672,7 @@ namespace Xiaosiyou {
                 if (idx >= clip.Frames.Length) idx = clip.Frames.Length - 1;
                 if (idx < 0) idx = 0;
             } else {
-                bool oneShot = pose == PetPhysicsPose.Vault || pose == PetPhysicsPose.JumpUp || pose == PetPhysicsPose.Land;
+                bool oneShot = pose == PetPhysicsPose.Vault || pose == PetPhysicsPose.Land;
                 if (clip != surfacePoseClip) {
                     surfacePoseClip = clip;
                     surfacePoseTotalMs = Math.Max(1, clip.Delays.Sum());
@@ -612,7 +680,19 @@ namespace Xiaosiyou {
                     surfacePoseClock.Restart();
                 }
 
-                if (pose == PetPhysicsPose.Climb && surfacePhysics != null && surfacePhysics.State == PetPhysicsState.Climbing) {
+                if (pose == PetPhysicsPose.JumpUp) {
+                    // 目标跳跃按飞行相位播完整 air 段；普通上抛仅播 air 上升段并在顶点钳位。
+                    PetGesture.MotionSegment air = clip.Segment("air");
+                    double progress;
+                    if (surfacePhysics != null && surfacePhysics.State == PetPhysicsState.JumpingToSurface) {
+                        progress = surfacePhysics.JumpProgress;
+                    } else {
+                        progress = air.DurationMs > 0
+                            ? Math.Min(0.5, surfacePoseClock.ElapsedMilliseconds / (double)air.DurationMs)
+                            : 0.5;
+                    }
+                    idx = air.FrameAt(progress);
+                } else if (pose == PetPhysicsPose.Climb && surfacePhysics != null && surfacePhysics.State == PetPhysicsState.Climbing) {
                     // 按物理攀爬周期相位取最接近帧，实现侧身抓蹬与位移共相位锁墙。
                     int count = clip.Delays.Length;
                     idx = count > 0 ? ((int)Math.Floor(surfacePhysics.ClimbProgress * count + 0.5) % count) : 0;

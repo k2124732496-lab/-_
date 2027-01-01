@@ -18,6 +18,7 @@ namespace Xiaosiyou {
         public readonly int DayWeight, NightWeight;
         public readonly int[] Frames;
         public readonly int[] Delays;
+        readonly Dictionary<string, MotionSegment> segments;
         readonly string aliases;
 
         static readonly Dictionary<string, Motion> motions = LoadMotion();
@@ -35,6 +36,45 @@ namespace Xiaosiyou {
             PreviewFrame = motions.Values.Count(item => item.start < motion.start);
             Frames = motion.frames.Select(index => motion.start + index).ToArray();
             Delays = motion.delays;
+            segments = BuildSegments(name, Frames.Length, Delays, motion.segments);
+        }
+
+        // 读取动作内的命名分段元数据，不存在时抛出明确异常。
+        public MotionSegment Segment(string key) {
+            if (String.IsNullOrWhiteSpace(key))
+                throw new ArgumentException("动作\"" + Name + "\"的分段名不能为空。", "key");
+            MotionSegment segment;
+            if (segments == null || !segments.TryGetValue(key, out segment))
+                throw new KeyNotFoundException("动作\"" + Name + "\"未定义分段\"" + key + "\"。");
+            return segment;
+        }
+
+        static Dictionary<string, MotionSegment> BuildSegments(string actionName, int frameCount, int[] delays, Dictionary<string, int[]> rawSegments) {
+            if (rawSegments == null || rawSegments.Count == 0) return null;
+            var result = new Dictionary<string, MotionSegment>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, int[]> entry in rawSegments) {
+                string key = entry.Key;
+                int[] range = entry.Value;
+                if (String.IsNullOrWhiteSpace(key))
+                    throw new InvalidDataException("动作\"" + actionName + "\"包含空分段名。");
+                if (range == null || range.Length != 2)
+                    throw new InvalidDataException("动作\"" + actionName + "\"的分段\"" + key + "\"格式无效，应为 [start, count]。");
+                int start = range[0];
+                int count = range[1];
+                if (start < 0 || count <= 0 || start + count > frameCount || start + count > delays.Length)
+                    throw new InvalidDataException("动作\"" + actionName + "\"的分段\"" + key + "\"范围 [" + start + ", " + count + "] 超出总帧数 " + frameCount + "。");
+                int startMs = 0;
+                for (int i = 0; i < start; i++) startMs += delays[i];
+                int durationMs = 0;
+                for (int i = 0; i < count; i++) {
+                    int delay = delays[start + i];
+                    if (delay <= 0)
+                        throw new InvalidDataException("动作\"" + actionName + "\"的分段\"" + key + "\"包含非正帧延时。");
+                    durationMs += delay;
+                }
+                result[key] = new MotionSegment(start, count, startMs, durationMs, delays);
+            }
+            return result;
         }
 
         static Dictionary<string, Motion> LoadMotion() {
@@ -42,10 +82,41 @@ namespace Xiaosiyou {
                 return new JavaScriptSerializer().Deserialize<Dictionary<string, Motion>>(reader.ReadToEnd());
         }
 
+        // 动作内命名帧段，按段内真实帧延时将归一化进度映射到局部帧索引。
+        public sealed class MotionSegment {
+            public readonly int Start;
+            public readonly int Count;
+            public readonly int StartMs;
+            public readonly int DurationMs;
+            readonly int[] delays;
+
+            internal MotionSegment(int start, int count, int startMs, int durationMs, int[] delays) {
+                Start = start;
+                Count = count;
+                StartMs = startMs;
+                DurationMs = durationMs;
+                this.delays = delays;
+            }
+
+            // 按 0..1 进度和段内 delays 选取局部 clip 帧（含 Start，1 对应末帧）。
+            public int FrameAt(double progress) {
+                if (Count <= 1 || Double.IsNaN(progress) || progress <= 0.0) return Start;
+                if (progress >= 1.0) return Start + Count - 1;
+                double target = progress * DurationMs;
+                int elapsed = 0;
+                for (int i = 0; i < Count - 1; i++) {
+                    elapsed += delays[Start + i];
+                    if (target < elapsed) return Start + i;
+                }
+                return Start + Count - 1;
+            }
+        }
+
         public class Motion {
             public int start { get; set; }
             public int[] frames { get; set; }
             public int[] delays { get; set; }
+            public Dictionary<string, int[]> segments { get; set; }
         }
 
         // 共用一个图集位置，换装后只切换标题、口令、回应和对应的图集。

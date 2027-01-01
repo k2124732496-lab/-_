@@ -68,6 +68,33 @@ namespace Xiaosiyou {
             }
         }
 
+        static Track RequireTrack(string trackName) {
+            if (String.IsNullOrWhiteSpace(trackName))
+                throw new ArgumentException("走步轨道名不能为空。", "trackName");
+            Track track;
+            if (!Tracks.TryGetValue(trackName, out track) || track == null)
+                throw new KeyNotFoundException("未找到走步轨道\"" + trackName + "\"。");
+            if (track.lead == null || track.lead.Length < 1 || track.cycle == null || track.cycle.Length < 2)
+                throw new InvalidDataException("走步轨道\"" + trackName + "\"的 lead/cycle 数据无效。");
+            return track;
+        }
+
+        // 返回循环步态在动作中的起始局部帧索引。
+        public static int CycleStart(string trackName) {
+            return RequireTrack(trackName).lead.Length - 1;
+        }
+
+        // 返回单个完整步态周期的帧数。
+        public static int CycleCount(string trackName) {
+            return RequireTrack(trackName).cycle.Length - 1;
+        }
+
+        // 返回单个完整步态周期的源图像素位移步长。
+        public static double CycleStride(string trackName) {
+            double[] cycle = RequireTrack(trackName).cycle;
+            return cycle[cycle.Length - 1] - cycle[0];
+        }
+
         public static bool HasRoom(string trackName, double room, double scale) {
             Track track;
             if (!Tracks.TryGetValue(trackName, out track)) return false;

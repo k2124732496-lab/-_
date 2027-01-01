@@ -20,10 +20,12 @@ using System.Windows.Threading;
 
 namespace Xiaosiyou {
     partial class ChatWindow {
-        // 仅识别回复最开头单个允许的原地表情标记，避免正文示例、移动动作或工具名误触发。
+        // 仅识别回复最开头单个允许的原地表情或自定义动作标记，避免正文示例、移动动作或工具名误触发。
         static readonly Regex LeadingEmotionTagRegex = new Regex(@"^\s*[\[【]\s*(?:动作|表情)\s*[:：]\s*([^\]】\r\n]+?)\s*[\]】]");
         string lastPetStateSnapshot;
         bool lastSendUsedPetState;
+        SkinPack activeRequestPack;
+        bool activeRequestBuiltIn;
 
         internal static PetGesture ExtractLeadingEmotionTag(string reply, out string cleanReply) {
             cleanReply = reply;
@@ -37,6 +39,45 @@ namespace Xiaosiyou {
             if (LeadingEmotionTagRegex.IsMatch(rest)) return null;
             cleanReply = Regex.Replace(rest, @"^\s*\r?\n+", "").TrimStart();
             return matched;
+        }
+
+        // 识别回复最开头单个自定义动作或当前角色实存的标准表情；缺失表情仅隐藏误输出标签，不假装表演。
+        internal static bool TryExtractLeadingActionTag(
+            string reply,
+            SkinPack pack,
+            bool builtIn,
+            out string actionKey,
+            out string fallbackReply,
+            out string cleanReply) {
+            actionKey = null;
+            fallbackReply = null;
+            cleanReply = reply;
+            if (String.IsNullOrEmpty(reply)) return false;
+            Match m = LeadingEmotionTagRegex.Match(reply);
+            if (!m.Success) return false;
+            string rest = reply.Substring(m.Length);
+            if (LeadingEmotionTagRegex.IsMatch(rest)) return false;
+
+            string tagName = m.Groups[1].Value.Trim();
+            CharacterAction custom = pack != null ? CharacterActions.Match(pack, tagName) : null;
+            if (custom != null) {
+                actionKey = custom.Key;
+                fallbackReply = !String.IsNullOrWhiteSpace(custom.reply) ? custom.reply.Trim() : custom.name;
+                cleanReply = Regex.Replace(rest, @"^\s*\r?\n+", "").TrimStart();
+                return true;
+            }
+
+            PetGesture matched = PetGesture.Find(tagName);
+            if (matched != null && matched.IsExpression) {
+                cleanReply = Regex.Replace(rest, @"^\s*\r?\n+", "").TrimStart();
+                if (SupportsGesture(pack, builtIn, matched)) {
+                    actionKey = matched.Name;
+                    fallbackReply = matched.Reply;
+                    return true;
+                }
+                return false;
+            }
+            return false;
         }
 
         void EnsureStreamCard() {
@@ -56,7 +97,7 @@ namespace Xiaosiyou {
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            var badge = Theme.AvatarBadge(30, Theme.AvatarHead);
+            var badge = Theme.AvatarBadge(30, CharacterHeadAvatar());
             badge.VerticalAlignment = VerticalAlignment.Top;
             badge.Margin = new Thickness(0, 2, 10, 0);
             var img = badge.Child as Image;
@@ -192,10 +233,11 @@ namespace Xiaosiyou {
             string trimmedStart = raw.TrimStart();
             if (trimmedStart.Length > 0 && (trimmedStart[0] == '[' || trimmedStart[0] == '【')) {
                 int closeIdx = trimmedStart.IndexOfAny(new char[] { ']', '】' });
-                if (closeIdx < 0 && trimmedStart.Length < 24) {
+                if (closeIdx < 0 && trimmedStart.IndexOf('\n') < 0 && trimmedStart.Length < 48) {
                     display = "";
-                } else {
-                    ExtractLeadingEmotionTag(raw, out display);
+                } else if (closeIdx >= 0) {
+                    string unusedKey, unusedFallback;
+                    TryExtractLeadingActionTag(raw, activeRequestPack, activeRequestBuiltIn, out unusedKey, out unusedFallback, out display);
                     if (display.Trim() == "[需要截图]") display = "";
                 }
             }
@@ -222,7 +264,7 @@ namespace Xiaosiyou {
             streamBodyHost = null;
         }
 
-        async Task<StreamResult> AskWithPicture(string promptToSend, string displayQuestion) {
+        async Task<StreamResult> AskWithPicture(string promptToSend, string displayQuestion, ChatPersonaSnapshot snapshot = null) {
             var endpoint = chat.Settings.Vision;
             if (String.IsNullOrEmpty(endpoint.ProtectedKey)) {
                 throw new InvalidOperationException("这个问题需要看图。可在 API 设置中添加视觉模型，再点「看图」。");
@@ -240,8 +282,9 @@ namespace Xiaosiyou {
                 return null;
             }
             SaveThumbnailIntoLastUserLine(picture, "陪读窗口 · " + winTitle);
-            SetThinkingStage("已发送截图，等待小丝侑回复…");
-            return await chat.AskStream(endpoint, promptToSend, null, picture, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
+            string waitingName = (snapshot != null && !String.IsNullOrWhiteSpace(snapshot.CharacterName)) ? snapshot.CharacterName : CharacterName();
+            SetThinkingStage("已发送截图，等待" + waitingName + "回复…");
+            return await chat.AskStream(endpoint, promptToSend, null, picture, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta, null, null, snapshot);
         }
 
         void SaveThumbnailIntoLastUserLine(byte[] png, string sourceLabel) {
@@ -280,6 +323,24 @@ namespace Xiaosiyou {
                 question = pendingImg != null ? "请看看这张图片。" : ("请阅读附件：" + pendingFileName);
             }
 
+            // 发送前按对话所属角色锁定人设与外观快照；缺主包时直接拦截，禁止代答也不写入脏历史。
+            string requestCharId = CharacterId;
+            bool requestBuiltIn = IsBuiltInCharacter;
+            if (!IsCharacterAvailable()) {
+                SetStatus(MissingMainPackHint, true);
+                return;
+            }
+            SkinPack requestPack = ResolveAppearancePack();
+            string[] requestActionTags = CollectAvailableActionTags(requestPack, requestBuiltIn);
+            ChatPersonaSnapshot requestSnapshot;
+            try {
+                requestSnapshot = chat.CaptureCharacterSnapshot(requestCharId, requestActionTags);
+            } catch (Exception error) {
+                SetStatus(error.GetBaseException().Message, true);
+                return;
+            }
+            string requestCharName = requestSnapshot.CharacterName;
+
             string promptToSend = question;
             string expandedPrompt, shortcutError;
             if (ExpandShortcut(question, target != null, pendingImg != null, pendingFile != null, picture, out expandedPrompt, out shortcutError)) {
@@ -314,9 +375,6 @@ namespace Xiaosiyou {
                 } catch (Exception) { }
             }
 
-            var command = (picture || pendingImg != null || pendingFile != null) ? Match.Empty : Regex.Match(question,
-                @"^(?:小丝侑[，,、 ]*)?(?:请你|请|你能不能|你能|你可以|给我|你|快点|快|来)?\s*(?<direction>[向往]?[左右])?(?<verb>跑|跳)(?:一跑|一跳|跑|跳|起来|一下|一段|几步|两步|一步|步)?(?:给我看(?:看)?)?[吧呀啊好吗嘛吗！!？?。~～\s]*$");
-
             bool isRetry = false;
             try {
                 files.Refresh();
@@ -331,9 +389,11 @@ namespace Xiaosiyou {
                 return;
             }
 
-            var gesture = (picture || pendingImg != null || pendingFile != null) ? null : PetGesture.Command(question);
-            bool localAction = command.Success || gesture != null;
-            PetGesture aiEmotion = null;
+            string localActionKey = null;
+            string localActionReply = null;
+            bool localAction = !(picture || pendingImg != null || pendingFile != null)
+                && TryMatchLocalAction(question, requestPack, requestBuiltIn, requestCharName, out localActionKey, out localActionReply);
+            string aiActionKey = null;
 
             retryPicture = picture;
             requiredAttachment = pendingImgName ?? pendingFileName;
@@ -349,13 +409,15 @@ namespace Xiaosiyou {
             }
             if (useAttachment) ClearAttachment();
 
+            activeRequestPack = requestPack;
+            activeRequestBuiltIn = requestBuiltIn;
             busy = true;
             UpdateSendButton();
             Sync();
 
             if (!localAction) {
                 animate("running");
-                StartThinking(picture ? "正在准备所选窗口的截图…" : "正在等小丝侑回复…");
+                StartThinking(picture ? "正在准备所选窗口的截图…" : "正在等" + requestCharName + "回复…");
             }
 
             bool partialStopped = false;
@@ -373,25 +435,20 @@ namespace Xiaosiyou {
                     lastSendUsedPetState = false;
                 }
 
-                if (gesture != null) {
-                    animate(gesture.Name);
-                    reply = gesture.Reply;
-                } else if (command.Success) {
-                    bool jump = command.Groups["verb"].Value == "跳";
-                    string direction = command.Groups["direction"].Value;
-                    animate(jump ? "jumping" : direction.EndsWith("左") ? "running-left" : direction.EndsWith("右") ? "running-right" : "run");
-                    reply = jump ? "跳一下！" : "我开跑啦！";
+                if (localAction) {
+                    animate(localActionKey);
+                    reply = localActionReply;
                 } else if (memory != null) {
                     if (memory.Length == 0) throw new InvalidOperationException("请在「记住：」后写下要保存的内容。");
                     chat.Remember(memory);
                     reply = "记住了。你可以在「设置与记录 → 查看或删除长期记忆」里找到它。";
                 } else if (pendingImg != null) {
                     var endpoint = chat.Settings.Vision;
-                    SetThinkingStage("已发送图片，等待小丝侑回复…");
-                    res = await chat.AskStream(endpoint, promptToSend, null, pendingImg, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta);
+                    SetThinkingStage("已发送图片，等待" + requestCharName + "回复…");
+                    res = await chat.AskStream(endpoint, promptToSend, null, pendingImg, true, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta, null, null, requestSnapshot);
                 } else if (picture) {
                     if (target == null) throw new InvalidOperationException("请先选择要一起看的窗口。");
-                    res = await AskWithPicture(promptToSend, savedQuestion);
+                    res = await AskWithPicture(promptToSend, savedQuestion, requestSnapshot);
                 } else {
                     if (String.IsNullOrEmpty(chat.Settings.Text.ProtectedKey)) {
                         throw new InvalidOperationException("请先在右上角「设置与记录 → API 设置」里填写文字 API 密钥。");
@@ -413,12 +470,12 @@ namespace Xiaosiyou {
                         string fileBlock = "【附件：" + pendingFileName + "】\n" + pendingFile;
                         excerpt = String.IsNullOrEmpty(excerpt) ? fileBlock : (excerpt + "\n\n" + fileBlock);
                     }
-                    // 仅对用户主动的普通纯文字发送附带四项短状态；关闭联动或非纯文字请求不携带，重试沿用快照。
+                    // 仅对用户主动的普通纯文字发送附带该角色定向状态；关闭联动或非纯文字请求不携带，重试沿用快照。
                     string petState = null;
                     bool plainTextChat = target == null && String.IsNullOrEmpty(pendingFile);
                     if (plainTextChat && chat.Life != null && chat.Life.LinkEnabled) {
                         if (!isRetry) {
-                            petState = chat.Life.ChatState(Theme.CurrentOutfit);
+                            petState = chat.Life.ChatStateFor(requestCharId, ResolveStateOutfit(requestCharId, requestPack));
                             if (String.IsNullOrWhiteSpace(petState)) petState = null;
                             lastPetStateSnapshot = petState;
                             lastSendUsedPetState = petState != null;
@@ -426,13 +483,13 @@ namespace Xiaosiyou {
                             petState = lastPetStateSnapshot;
                         }
                     }
-                    SetThinkingStage("正在等小丝侑回复…");
+                    SetThinkingStage("正在等" + requestCharName + "回复…");
                     pending.Token.ThrowIfCancellationRequested();
-                    res = await chat.AskStream(chat.Settings.Text, promptToSend, excerpt, null, target != null, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta, excerptHeader, petState);
+                    res = await chat.AskStream(chat.Settings.Text, promptToSend, excerpt, null, target != null, prior, conversation.Deep, pending.Token, Notice, OnStreamReasoningDelta, OnStreamContentDelta, excerptHeader, petState, requestSnapshot);
                     if (target != null && res != null && res.Content == "[需要截图]" && !res.Stopped) {
                         StopStreamCard();
                         StartThinking("正在准备所选窗口的截图…");
-                        res = await AskWithPicture(promptToSend, savedQuestion);
+                        res = await AskWithPicture(promptToSend, savedQuestion, requestSnapshot);
                     }
                 }
 
@@ -440,13 +497,13 @@ namespace Xiaosiyou {
                     partialStopped = res.Stopped;
                     capturedReasoning = res.Reasoning;
                     capturedSeconds = thinkWatch != null ? thinkWatch.Elapsed.TotalSeconds : 0;
-                    string cleanReply;
-                    PetGesture leadingEmotion = ExtractLeadingEmotionTag(res.Content, out cleanReply);
-                    // 仅完整回复开头单个允许的情绪标记才触发原地表情，半条回复不触发也不奖励。
-                    if (!partialStopped && leadingEmotion != null && leadingEmotion.IsExpression) {
-                        aiEmotion = leadingEmotion;
+                    string extractedKey, extractedFallback, cleanReply;
+                    bool matchedAction = TryExtractLeadingActionTag(res.Content, requestPack, requestBuiltIn, out extractedKey, out extractedFallback, out cleanReply);
+                    // 仅完整回复开头单个允许的动作或表情标记才触发，半条回复不触发也不奖励。
+                    if (!partialStopped && matchedAction && !String.IsNullOrEmpty(extractedKey)) {
+                        aiActionKey = extractedKey;
                     }
-                    reply = String.IsNullOrEmpty(cleanReply) && aiEmotion != null ? aiEmotion.Reply : cleanReply;
+                    reply = String.IsNullOrEmpty(cleanReply) && !String.IsNullOrEmpty(aiActionKey) ? extractedFallback : cleanReply;
                 }
                 if (String.IsNullOrEmpty(reply)) {
                     animate("idle");
@@ -462,7 +519,7 @@ namespace Xiaosiyou {
                     SetStatus("已停止生成（已保留已输出内容）。", false);
                     retryBtn.Visibility = Visibility.Visible;
                 } else {
-                    string bondNotice = (!localAction && chat.Life != null) ? chat.Life.Interact("聊天") : null;
+                    string bondNotice = (!localAction && chat.Life != null) ? chat.Life.InteractFor(requestCharId, "聊天") : null;
                     string statusMsg = fallback ?? "";
                     if (!String.IsNullOrEmpty(bondNotice)) {
                         statusMsg = String.IsNullOrEmpty(statusMsg) ? bondNotice : (statusMsg + " · " + bondNotice);
@@ -491,6 +548,8 @@ namespace Xiaosiyou {
                     pending.Dispose();
                     pending = null;
                 }
+                activeRequestPack = null;
+                activeRequestBuiltIn = false;
                 busy = false;
                 UpdateSendButton();
                 if (!removed) {
@@ -498,9 +557,11 @@ namespace Xiaosiyou {
                     if (ShouldStickToBottom()) scroll.ScrollToEnd();
                 }
                 if (!localAction) animate("finished");
-                if (!partialStopped && aiEmotion != null && aiEmotion.IsExpression && conversation.Revision == requestRevision && !removed && (DateTime.UtcNow - lastAutoEmotion).TotalSeconds >= 8) {
+                if (!partialStopped && !String.IsNullOrEmpty(aiActionKey) && conversation.Revision == requestRevision && !removed
+                    && String.Equals(CharacterId, CharacterCatalog.ActiveId, StringComparison.Ordinal)
+                    && (DateTime.UtcNow - lastAutoEmotion).TotalSeconds >= 8) {
                     lastAutoEmotion = DateTime.UtcNow;
-                    animate(aiEmotion.Name);
+                    animate(aiActionKey);
                 }
             }
         }

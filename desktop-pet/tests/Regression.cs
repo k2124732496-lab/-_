@@ -68,6 +68,8 @@ namespace Xiaosiyou {
 
         static void CheckStride() {
             foreach (string outfit in new[] {"original","white","navy","star"}) {
+                int walkCycleStart = PetWalk.CycleStart(outfit);
+                int runCycleStart = PetWalk.CycleStart(outfit + "-run");
                 foreach (var motion in new[] { PetGesture.Walk, PetGesture.Run }) {
                     string track = outfit + (motion == PetGesture.Run ? "-run" : "");
                     var path = PetWalk.Create(track, 500, 500, 1, motion.Delays, new Random(1), -1);
@@ -106,7 +108,7 @@ namespace Xiaosiyou {
                         Check(frame >= 0 && frame < (running ? PetGesture.Run.Frames.Length : PetGesture.Walk.Frames.Length), "慢走切小跑帧范围");
                         if (running) {
                             sawRun = true;
-                            Check(frame >= 8, "慢走切小跑不回正重起");
+                            Check(frame >= runCycleStart, "慢走切小跑不回正重起");
                         } else sawWalk = true;
                         last = x;
                     }
@@ -128,7 +130,7 @@ namespace Xiaosiyou {
                         Check(frame >= 0 && frame < (running ? PetGesture.Run.Frames.Length : PetGesture.Walk.Frames.Length), "小跑切慢走帧范围");
                         if (!running) {
                             sawWalk = true;
-                            Check(frame >= 8, "小跑切慢走不回正重起");
+                            Check(frame >= walkCycleStart, "小跑切慢走不回正重起");
                         } else sawRun = true;
                         last = x;
                     }
@@ -751,7 +753,26 @@ namespace Xiaosiyou {
                 Check(!allNames.Contains(internalAct) && builtInNames.Contains(internalAct), "六阶段内部物理/互动动作归属 BuiltIn 不污染菜单：" + internalAct);
             }
             Check(allNames.Count + builtInNames.Count == gestures.Count, "PetGesture.All 与 BuiltIn 总数与动作配置一致");
-            Check(gestures.Count == 34 && gestures["翻上窗沿"].frames.Length == 36, "保持 34 动作且翻上窗沿为 36 帧分段图集");
+            Check(gestures.Count == 34, "保持 34 动作配置");
+
+            // 验证起跳与翻上窗沿内嵌分段边界、时间戳与按延迟选帧。
+            PetGesture.MotionSegment jumpAir = CheckMotionSegment(PetGesture.Jump, "air");
+            Check(jumpAir.Start > 0 && jumpAir.Start + jumpAir.Count <= PetGesture.Jump.Frames.Length, "起跳腾空段位于起跳动作内部");
+
+            PetGesture.MotionSegment vaultSeg = CheckMotionSegment(PetGesture.Vault, "vault");
+            PetGesture.MotionSegment turnRightSeg = CheckMotionSegment(PetGesture.Vault, "turnRight");
+            PetGesture.MotionSegment turnLeftSeg = CheckMotionSegment(PetGesture.Vault, "turnLeft");
+            PetGesture.MotionSegment sitSeg = CheckMotionSegment(PetGesture.Vault, "sit");
+            Check(vaultSeg.Start == 0 &&
+                turnRightSeg.Start == vaultSeg.Start + vaultSeg.Count &&
+                turnLeftSeg.Start == turnRightSeg.Start + turnRightSeg.Count &&
+                sitSeg.Start == turnLeftSeg.Start + turnLeftSeg.Count &&
+                sitSeg.Start + sitSeg.Count == PetGesture.Vault.Frames.Length, "翻上窗沿四段连续覆盖全部帧");
+            Check(vaultSeg.StartMs == 0 &&
+                turnRightSeg.StartMs == vaultSeg.StartMs + vaultSeg.DurationMs &&
+                turnLeftSeg.StartMs == turnRightSeg.StartMs + turnRightSeg.DurationMs &&
+                sitSeg.StartMs == turnLeftSeg.StartMs + turnLeftSeg.DurationMs, "翻上窗沿四段时间戳首尾衔接");
+            PetGesture.MotionSegment[] vaultSegments = { vaultSeg, turnRightSeg, turnLeftSeg, sitSeg };
             Check(PetGesture.Find("吓一跳") != null && PetGesture.Find("挥手") != null && PetGesture.Find("散步") == PetGesture.Walk, "常用动作别名解析");
             Check(PetGesture.Command("伸懒腰") != null && PetGesture.Command("为什么微笑") == null, "动作口令匹配与疑问句保护");
             string cleanReply;
@@ -794,10 +815,21 @@ namespace Xiaosiyou {
                     Check(CountOpaquePixels(sheet, cols, 0, cellW, cellH) > 0, "首帧非空：" + resName);
                     if (mid > 0) Check(CountOpaquePixels(sheet, cols, mid, cellW, cellH) > 0, "中段帧非空：" + resName);
                     if (last > 0 && last != mid) Check(CountOpaquePixels(sheet, cols, last, cellW, cellH) > 0, "末帧非空：" + resName);
+                    if (name == "起跳") {
+                        Check(CountOpaquePixels(sheet, cols, jumpAir.Start, cellW, cellH) > 0, "起跳腾空段首帧非空：" + resName + "#" + jumpAir.Start);
+                        int airEnd = jumpAir.Start + jumpAir.Count - 1;
+                        if (airEnd != jumpAir.Start) {
+                            Check(CountOpaquePixels(sheet, cols, airEnd, cellW, cellH) > 0, "起跳腾空段末帧非空：" + resName + "#" + airEnd);
+                        }
+                    }
                     if (name == "翻上窗沿") {
-                        // 校验短翻窗末帧、右/左回正首帧及屈膝落座起止帧均非透明。
-                        foreach (int keySlot in new[] { 19, 20, 24, 28, 35 }) {
-                            Check(CountOpaquePixels(sheet, cols, keySlot, cellW, cellH) > 0, "翻窗关键分段帧非空：" + resName + "#" + keySlot);
+                        // 按内嵌分段校验翻窗四段起止帧均非透明。
+                        foreach (PetGesture.MotionSegment seg in vaultSegments) {
+                            Check(CountOpaquePixels(sheet, cols, seg.Start, cellW, cellH) > 0, "翻窗分段首帧非空：" + resName + "#" + seg.Start);
+                            int segEnd = seg.Start + seg.Count - 1;
+                            if (segEnd != seg.Start) {
+                                Check(CountOpaquePixels(sheet, cols, segEnd, cellW, cellH) > 0, "翻窗分段末帧非空：" + resName + "#" + segEnd);
+                            }
                         }
                     }
                     if (hasTurns) {
@@ -809,6 +841,28 @@ namespace Xiaosiyou {
             }
         }
 
+        static PetGesture.MotionSegment CheckMotionSegment(PetGesture gesture, string key) {
+            PetGesture.MotionSegment seg = gesture.Segment(key);
+            Check(seg.Start >= 0 && seg.Count > 0 && seg.Start + seg.Count <= gesture.Frames.Length, "分段帧范围有效：" + gesture.Name + "." + key);
+            int expectedStartMs = 0;
+            for (int i = 0; i < seg.Start; i++) expectedStartMs += gesture.Delays[i];
+            int expectedDurationMs = 0;
+            for (int i = 0; i < seg.Count; i++) expectedDurationMs += gesture.Delays[seg.Start + i];
+            Check(seg.StartMs == expectedStartMs && seg.DurationMs == expectedDurationMs && seg.DurationMs > 0, "分段起止时间与延迟一致：" + gesture.Name + "." + key);
+            Check(seg.FrameAt(0.0) == seg.Start, "分段起点映射首帧：" + gesture.Name + "." + key);
+            Check(seg.FrameAt(1.0) == seg.Start + seg.Count - 1, "分段终点映射末帧：" + gesture.Name + "." + key);
+            int acc = 0;
+            int lastFrame = seg.Start;
+            for (int i = 0; i < seg.Count; i++) {
+                int delay = gesture.Delays[seg.Start + i];
+                int picked = seg.FrameAt((acc + delay * 0.5) / seg.DurationMs);
+                Check(picked == seg.Start + i && picked >= lastFrame, "分段按延迟选帧：" + gesture.Name + "." + key + "#" + i);
+                lastFrame = picked;
+                acc += delay;
+            }
+            return seg;
+        }
+
         static void CheckTrackComplete(string key, Dictionary<string, PetWalk.Track> tracks, PetGesture.Motion gesture) {
             Check(tracks.ContainsKey(key), "walk-motion.json 包含轨道：" + key);
             PetWalk.Track track = tracks[key];
@@ -817,6 +871,12 @@ namespace Xiaosiyou {
             Check(IsNonDecreasing(track.lead) && IsNonDecreasing(track.cycle) && IsNonDecreasing(track.tail), "轨道位移单调不减：" + key);
             int totalFrames = (track.lead.Length - 1) + (track.cycle.Length - 1) + (track.tail.Length - 1);
             Check(totalFrames == gesture.delays.Length, "轨道帧数与动作延迟表一致：" + key);
+            int cycleStart = PetWalk.CycleStart(key);
+            int cycleCount = PetWalk.CycleCount(key);
+            double cycleStride = PetWalk.CycleStride(key);
+            Check(cycleStart == track.lead.Length - 1 && cycleStart > 0 && cycleCount == track.cycle.Length - 1 && cycleCount > 0, "步态循环起止帧与轨道一致：" + key);
+            Check(cycleStart + cycleCount < totalFrames, "步态循环段留有收步帧：" + key);
+            Check(cycleStride > 0.0 && Math.Abs(cycleStride - (track.cycle[track.cycle.Length - 1] - track.cycle[0])) < 1e-6, "步态单周期步长与轨道一致：" + key);
         }
 
         static bool IsNonDecreasing(double[] values) {
@@ -879,6 +939,11 @@ namespace Xiaosiyou {
             double midY = work.Top + (work.Height - petH) * 0.45;
 
             var engine = new PetPhysicsEngine(tracker, config);
+            Check(engine.WalkTrackName == "original", "默认步态轨道名为 original");
+            engine.WalkTrackName = "star";
+            Check(engine.WalkTrackName == "star", "步态轨道名可按服装切换");
+            engine.WalkTrackName = "original";
+            Check(engine.JumpProgress == 0.0, "非跳跃状态 JumpProgress 为 0");
 
             // 2. 关重力：拖放完全自由悬浮，NeedsTick 为 false，步进不做 Win32 窗口枚举。
             engine.GravityEnabled = false;
@@ -950,26 +1015,51 @@ namespace Xiaosiyou {
             for (int i = 0; i < 32; i++) engine.Step(0.05, Matrix.Identity, true);
             Check(!engine.IsDizzy && !engine.NeedsTick, "晕眩计时结束后自然恢复");
 
-            // 6. 跳向屏幕顶边：抛物线起跳 -> 顶部悬挂（手部 14/208 对齐顶边）-> 到时松手下落。
+            // 6. 跳向屏幕顶边：抛物线全程 JumpUp 与顶点两段相位映射 -> 顶部悬挂（手部 14/208 对齐顶边）-> 到时松手下落。
             engine.GravityEnabled = true;
             engine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
             Check(engine.TryHangScreenEdge(SurfaceKind.ScreenTop, Matrix.Identity, false), "发起跳向屏幕顶边");
-            Check(engine.State == PetPhysicsState.JumpingToSurface, "起跳进入抛物线状态");
-            bool hungTop = false;
+            Check(engine.State == PetPhysicsState.JumpingToSurface && engine.JumpProgress == 0.0, "起跳进入抛物线状态且初始相位为 0");
+            PetGesture.MotionSegment jumpAir = PetGesture.Jump.Segment("air");
+            bool hungTop = false, sawAscentPhase = false, sawDescentPhase = false;
+            double prevJumpProgress = 0.0, prevJumpY = engine.CurrentTop;
+            int lastAirFrame = jumpAir.Start;
             for (int i = 0; i < 120; i++) {
                 PhysicsStepResult step = engine.Step(0.016, Matrix.Identity, true);
-                if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenTop) {
+                if (engine.State == PetPhysicsState.JumpingToSurface) {
+                    double jp = engine.JumpProgress;
+                    Check(step.SuggestedPose == PetPhysicsPose.JumpUp, "跳向屏幕顶边全程保持 JumpUp 姿态");
+                    Check(jp >= prevJumpProgress - 1e-6 && jp >= 0.0 && jp <= 1.0, "跳跃飞行相位单调且在 [0, 1] 内");
+                    if (jp <= 0.5) {
+                        Check(engine.CurrentTop <= prevJumpY + 1e-6, "顶点前相位对应上升轨迹");
+                        sawAscentPhase = true;
+                    }
+                    if (prevJumpProgress >= 0.5) {
+                        Check(engine.CurrentTop >= prevJumpY - 1e-6, "顶点后相位对应下降轨迹");
+                        sawDescentPhase = true;
+                    }
+                    int airFrame = jumpAir.FrameAt(jp);
+                    Check(airFrame >= lastAirFrame && airFrame >= jumpAir.Start && airFrame < jumpAir.Start + jumpAir.Count, "跳跃相位映射到起跳腾空段且单调");
+                    lastAirFrame = airFrame;
+                    prevJumpProgress = jp;
+                    prevJumpY = engine.CurrentTop;
+                } else if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenTop) {
                     Check(step.SuggestedPose == PetPhysicsPose.TopHang, "顶挂姿态为 TopHang");
+                    Check(step.TargetReached && !step.JustLanded && engine.JumpProgress == 0.0, "挂住顶边后目标抵达且 JumpProgress 归零");
                     Check(Math.Abs((engine.CurrentTop + topHandOff) - work.Top) < 2.0, "顶挂手部锚点 14/208 对齐顶边");
                     hungTop = true;
                     break;
                 }
             }
-            Check(hungTop, "顺利抵达屏幕顶边悬挂");
+            Check(hungTop && sawAscentPhase && sawDescentPhase && prevJumpProgress > 0.5, "顺利经过顶点前后相位并抵达屏幕顶边悬挂");
             bool releasedFromTop = false;
             for (int i = 0; i < 70; i++) {
                 engine.Step(0.05, Matrix.Identity, true);
-                if (engine.State == PetPhysicsState.Airborne) { releasedFromTop = true; break; }
+                if (engine.State == PetPhysicsState.Airborne) {
+                    Check(engine.JumpProgress == 0.0, "松手下落期间 JumpProgress 为 0");
+                    releasedFromTop = true;
+                    break;
+                }
             }
             Check(releasedFromTop, "顶部悬挂超时后自动松手下落");
 
@@ -978,13 +1068,19 @@ namespace Xiaosiyou {
             var climbEngine = new PetPhysicsEngine(tracker, climbCfg);
             climbEngine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
             Check(climbEngine.TryHangScreenEdge(SurfaceKind.ScreenRight, Matrix.Identity, true), "跳向屏幕右边准备攀爬");
-            bool sawRightHang = false, sawClimb = false, reachedTopAfterClimb = false;
+            bool sawRightJump = false, sawRightHang = false, sawClimb = false, reachedTopAfterClimb = false;
             double climbMinTop = Double.MaxValue;
             double climbStartTop = Double.NaN;
+            double prevRightJumpProgress = 0.0;
             for (int i = 0; i < 300; i++) {
                 PhysicsStepResult step = climbEngine.Step(0.05, Matrix.Identity, true);
-                if (climbEngine.State == PetPhysicsState.EdgeHang && climbEngine.AttachedSurface == SurfaceKind.ScreenRight) {
-                    Check(climbEngine.FacingDirection == 1, "右壁抓边朝向为右");
+                if (climbEngine.State == PetPhysicsState.JumpingToSurface) {
+                    Check(step.SuggestedPose == PetPhysicsPose.JumpUp, "跳向屏幕右边全程保持 JumpUp 姿态");
+                    Check(climbEngine.JumpProgress >= prevRightJumpProgress - 1e-6 && climbEngine.JumpProgress <= 1.0, "跳向右边相位单调有效");
+                    prevRightJumpProgress = climbEngine.JumpProgress;
+                    sawRightJump = true;
+                } else if (climbEngine.State == PetPhysicsState.EdgeHang && climbEngine.AttachedSurface == SurfaceKind.ScreenRight) {
+                    Check(climbEngine.FacingDirection == 1 && climbEngine.JumpProgress == 0.0, "右壁抓边朝向为右且 JumpProgress 归零");
                     sawRightHang = true;
                 } else if (climbEngine.State == PetPhysicsState.Climbing) {
                     Check(step.SuggestedPose == PetPhysicsPose.Climb, "攀爬姿态为 Climb");
@@ -997,17 +1093,23 @@ namespace Xiaosiyou {
                     break;
                 }
             }
-            Check(sawRightHang && sawClimb && climbMinTop < climbStartTop - 20.0 && reachedTopAfterClimb, "右壁抓边向上攀爬并切换顶挂");
+            Check(sawRightJump && sawRightHang && sawClimb && climbMinTop < climbStartTop - 20.0 && reachedTopAfterClimb, "右壁抓边向上攀爬并切换顶挂");
 
             engine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
             Check(engine.TryHangScreenEdge(SurfaceKind.ScreenLeft, Matrix.Identity, false), "跳向屏幕左边准备滑落");
-            bool sawLeftHang = false, sawSlide = false;
+            bool sawLeftJump = false, sawLeftHang = false, sawSlide = false;
             double hangLeftTop = Double.NaN;
             double slideMaxTop = Double.MinValue;
+            double prevLeftJumpProgress = 0.0;
             for (int i = 0; i < 120; i++) {
                 PhysicsStepResult step = engine.Step(0.03, Matrix.Identity, true);
-                if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenLeft) {
-                    Check(engine.FacingDirection == -1 && step.FlipHorizontal, "左壁抓边朝向为左并镜像");
+                if (engine.State == PetPhysicsState.JumpingToSurface) {
+                    Check(step.SuggestedPose == PetPhysicsPose.JumpUp, "跳向屏幕左边全程保持 JumpUp 姿态");
+                    Check(engine.JumpProgress >= prevLeftJumpProgress - 1e-6 && engine.JumpProgress <= 1.0, "跳向左边相位单调有效");
+                    prevLeftJumpProgress = engine.JumpProgress;
+                    sawLeftJump = true;
+                } else if (engine.State == PetPhysicsState.EdgeHang && engine.AttachedSurface == SurfaceKind.ScreenLeft) {
+                    Check(engine.FacingDirection == -1 && step.FlipHorizontal && engine.JumpProgress == 0.0, "左壁抓边朝向为左镜像且 JumpProgress 归零");
                     if (Double.IsNaN(hangLeftTop)) hangLeftTop = engine.CurrentTop;
                     sawLeftHang = true;
                 } else if (engine.State == PetPhysicsState.EdgeSlide) {
@@ -1019,9 +1121,31 @@ namespace Xiaosiyou {
                     break;
                 }
             }
-            Check(sawLeftHang && sawSlide && slideMaxTop > hangLeftTop + 1.0, "左壁抓边停顿后向下滑落");
+            Check(sawLeftJump && sawLeftHang && sawSlide && slideMaxTop > hangLeftTop + 1.0, "左壁抓边停顿后向下滑落");
 
-            // 8. 抛甩初速限幅与高速撞左壁触发抓边。
+            // 8. 手动上抛 Airborne 保留 JumpUp/Fall/Land 姿态跳转；高速抛甩限幅并撞左壁抓边。
+            engine.DetachQuietly(midX, work.Bottom - footOff, petW, petH, petScale);
+            PhysicsStepResult upThrow = engine.Throw(0.0, -320.0, Matrix.Identity);
+            Check(upThrow.State == PetPhysicsState.Airborne && upThrow.SuggestedPose == PetPhysicsPose.JumpUp && engine.JumpProgress == 0.0, "手动上抛初始为 Airborne JumpUp 且 JumpProgress 为 0");
+            bool sawAirJumpUp = false, sawAirFall = false, sawAirLand = false;
+            for (int i = 0; i < 120; i++) {
+                PhysicsStepResult step = engine.Step(0.016, Matrix.Identity, true);
+                Check(engine.JumpProgress == 0.0, "手动上抛过程 JumpProgress 保持为 0");
+                if (step.JustLanded) {
+                    Check(step.SuggestedPose == PetPhysicsPose.Land, "手动上抛落地切换 Land 姿态");
+                    sawAirLand = true;
+                    break;
+                }
+                if (engine.VelocityY < -60.0) {
+                    Check(step.SuggestedPose == PetPhysicsPose.JumpUp, "手动上抛上升段保持 JumpUp 姿态");
+                    sawAirJumpUp = true;
+                } else {
+                    Check(step.SuggestedPose == PetPhysicsPose.Fall, "手动上抛过顶后切换 Fall 姿态");
+                    sawAirFall = true;
+                }
+            }
+            Check(sawAirJumpUp && sawAirFall && sawAirLand, "手动上抛完成 JumpUp -> Fall -> Land 跳转");
+
             engine.DetachQuietly(work.Left + 80.0, work.Top + Math.Min(160.0, work.Height * 0.25), petW, petH, petScale);
             PhysicsStepResult thrown = engine.Throw(-4000.0, -50.0, Matrix.Identity);
             double throwSpeed = Math.Sqrt(engine.VelocityX * engine.VelocityX + engine.VelocityY * engine.VelocityY);
@@ -1261,17 +1385,623 @@ namespace Xiaosiyou {
             Check(!FocusGuard.HasEndpoint(null) && !FocusGuard.HasEndpoint(new Endpoint { BaseUrl = "https://api.example.com", Model = "m" }), "未配置密钥不触发巡检请求");
         }
 
+        static void SaveSolidPng(string path, int width, int height, byte b, byte g, byte r) {
+            byte[] pixels = new byte[width * height * 4];
+            for (int i = 0; i < pixels.Length; i += 4) {
+                pixels[i] = b; pixels[i + 1] = g; pixels[i + 2] = r; pixels[i + 3] = 255;
+            }
+            BitmapSource bmp = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bmp));
+            using (var fs = File.Create(path)) encoder.Save(fs);
+        }
+
+        static byte FirstPixelGreen(BitmapSource bmp) {
+            var fmt = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+            byte[] px = new byte[4];
+            fmt.CopyPixels(new Int32Rect(0, 0, 1, 1), px, 4, 0);
+            return px[1];
+        }
+
+        // 验证第三方皮肤包发现、单图重复/回退、错误隔离以及模板导出往返。
+        static void CheckSkins(string root) {
+            string missingDir = Path.Combine(root, "skins-missing");
+            var errors = new List<string>();
+            Check(SkinPack.Discover(missingDir, errors).Count == 0 && !Directory.Exists(missingDir) && errors.Count == 0, "缺失皮肤目录返回空且不建目录");
+
+            string skinsDir = Path.Combine(root, "Skins");
+            string idleDir = Path.Combine(skinsDir, "idle-pack");
+            string baseDir = Path.Combine(skinsDir, "base-pack");
+            string badManifestDir = Path.Combine(skinsDir, "bad-manifest");
+            string badSizeDir = Path.Combine(skinsDir, "bad-size");
+            foreach (string dir in new[] { idleDir, baseDir, badManifestDir, badSizeDir }) Directory.CreateDirectory(dir);
+
+            var utf8 = new System.Text.UTF8Encoding(false);
+            File.WriteAllText(Path.Combine(idleDir, "skin.json"), "{\"format\":1,\"name\":\"花影\",\"author\":\"测试\",\"baseOutfit\":\"white\"}", utf8);
+            SaveSolidPng(Path.Combine(idleDir, "idle.png"), 192, 208, 10, 20, 30);
+            SaveSolidPng(Path.Combine(idleDir, "微笑.png"), 192, 208, 40, 200, 80);
+
+            File.WriteAllText(Path.Combine(baseDir, "skin.json"), "{\"format\":1,\"name\":\"夜航\",\"baseOutfit\":\"navy\",\"fallback\":\"base\"}", utf8);
+            SaveSolidPng(Path.Combine(baseDir, "idle.png"), 192, 208, 15, 25, 35);
+
+            File.WriteAllText(Path.Combine(badManifestDir, "skin.json"), "{\"format\":2,\"name\":\"坏包\",\"baseOutfit\":\"unknown\"}", utf8);
+            SaveSolidPng(Path.Combine(badManifestDir, "idle.png"), 192, 208, 10, 20, 30);
+
+            File.WriteAllText(Path.Combine(badSizeDir, "skin.json"), "{\"format\":1,\"name\":\"错尺寸\",\"baseOutfit\":\"original\"}", utf8);
+            SaveSolidPng(Path.Combine(badSizeDir, "idle.png"), 128, 128, 10, 20, 30);
+
+            List<SkinPack> packs = SkinPack.Discover(skinsDir, errors);
+            Check(packs.Count == 2 && errors.Count >= 2, "错误皮肤包不阻断合法皮肤发现并收集错误");
+            SkinPack idlePack = packs.FirstOrDefault(p => p.Key == "skin:idle-pack");
+            SkinPack basePack = packs.FirstOrDefault(p => p.Key == "skin:base-pack");
+            Check(idlePack != null && idlePack.Name == "花影" && idlePack.Author == "测试" && idlePack.BaseOutfit == "white" && idlePack.Fallback == "idle" &&
+                idlePack.Idle != null && idlePack.Idle.IsFrozen && Path.GetFullPath(idlePack.Folder).Equals(Path.GetFullPath(idleDir), StringComparison.OrdinalIgnoreCase), "idle 回退包元数据与冻结立绘正确");
+            Check(basePack != null && String.IsNullOrEmpty(basePack.Author) && basePack.BaseOutfit == "navy" && basePack.Fallback == "base" &&
+                basePack.Idle != null && basePack.Idle.IsFrozen, "base 回退包元数据正确");
+
+            BitmapSource smileSheet = idlePack.LoadSheet(PetGesture.Find("微笑"));
+            Check(smileSheet != null && smileSheet.IsFrozen && smileSheet.PixelWidth == 192 && smileSheet.PixelHeight == 208 && FirstPixelGreen(smileSheet) == 200, "单图动作按 192x208 静态重复加载");
+            BitmapSource idleFallback = idlePack.LoadSheet(PetGesture.Find("坐下"));
+            Check(idleFallback != null && idleFallback.IsFrozen && idleFallback.PixelWidth == 192 && idleFallback.PixelHeight == 208 && FirstPixelGreen(idleFallback) == 20, "缺动作按 idle 回退静态图");
+            SaveSolidPng(Path.Combine(idleDir, "微笑.png"), 100, 100, 90, 90, 90);
+            BitmapSource badActionFallback = idlePack.LoadSheet(PetGesture.Find("微笑"));
+            Check(badActionFallback != null && badActionFallback.IsFrozen && badActionFallback.PixelWidth == 192 && badActionFallback.PixelHeight == 208 && FirstPixelGreen(badActionFallback) == 20, "运行时坏图安全回退 idle");
+            var refreshErrors = new List<string>();
+            List<SkinPack> refreshed = SkinPack.Discover(skinsDir, refreshErrors);
+            Check(refreshed.Count == 1 && refreshed[0].Key == "skin:base-pack" && refreshErrors.Any(e => e.Contains("微笑.png")), "刷新时坏动作包被跳过并报告微笑.png错误");
+            Check(basePack.LoadSheet(PetGesture.Find("坐下")) == null, "缺动作按 base 回退返回 null");
+
+            foreach (string badDir in new[] { badManifestDir, badSizeDir }) {
+                bool threw = false;
+                try { SkinPack.Load(badDir); } catch (Exception) { threw = true; }
+                Check(threw, "非法皮肤包 Load 抛出明确异常：" + Path.GetFileName(badDir));
+            }
+
+            // 导出基底模板再 Load，校验慢走附加 4 帧尺寸、frames.json 元数据与真实动作帧。
+            string exportedDir = SkinTemplate.Export(skinsDir, "white");
+            Check(Path.IsPathRooted(exportedDir) && Directory.Exists(exportedDir), "导出皮肤模板返回绝对路径");
+            SkinPack tpl = SkinPack.Load(exportedDir);
+            Check(tpl.BaseOutfit == "white" && tpl.Fallback == "idle" && tpl.Idle != null && tpl.Idle.IsFrozen && tpl.Idle.PixelWidth == 192 && tpl.Idle.PixelHeight == 208, "导出模板可正常 Load");
+
+            int walkN = SkinPack.FrameCount(PetGesture.Walk);
+            int runN = SkinPack.FrameCount(PetGesture.Run);
+            int vaultN = SkinPack.FrameCount(PetGesture.Vault);
+            Check(walkN == PetGesture.Walk.Frames.Length + 4 && runN == PetGesture.Run.Frames.Length + 4 && vaultN == PetGesture.Vault.Frames.Length, "FrameCount 仅慢走小跑含附加 4 帧");
+
+            int walkH = ((walkN + 7) / 8) * 208;
+            BitmapSource walkSheet = tpl.LoadSheet(PetGesture.Walk);
+            Check(walkSheet != null && walkSheet.IsFrozen && walkSheet.PixelWidth == 1536 && walkSheet.PixelHeight == walkH && CountOpaquePixels(walkSheet, 8, walkN - 1, 192, 208) > 0, "导出模板慢走含附加 4 帧尺寸与非空像素");
+            BitmapSource vaultSheet = tpl.LoadSheet(PetGesture.Vault);
+            Check(vaultSheet != null && vaultSheet.IsFrozen && vaultSheet.PixelWidth == 1536 && vaultSheet.PixelHeight == ((vaultN + 7) / 8) * 208 && CountOpaquePixels(vaultSheet, 8, 0, 192, 208) > 0, "导出模板翻上窗沿真实动作有效");
+
+            var meta = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue }.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(exportedDir, "frames.json"), utf8));
+            Check(Convert.ToInt32(meta["format"]) == 1 && (string)meta["baseOutfit"] == "white" && Convert.ToInt32(meta["cellWidth"]) == 192 && Convert.ToInt32(meta["cellHeight"]) == 208 && Convert.ToInt32(meta["columns"]) == 8, "frames.json 根元数据正确");
+            var actions = (Dictionary<string, object>)meta["actions"];
+            Check(actions.Count == 34, "frames.json 覆盖全部 34 个动作");
+            var walkMeta = (Dictionary<string, object>)actions["慢走"];
+            var walkTrack = (Dictionary<string, object>)walkMeta["track"];
+            Check(Convert.ToInt32(walkMeta["frameCount"]) == walkN && ((System.Collections.ICollection)walkMeta["delays"]).Count == PetGesture.Walk.Delays.Length &&
+                Convert.ToInt32(walkMeta["width"]) == 1536 && Convert.ToInt32(walkMeta["height"]) == walkH &&
+                walkTrack.ContainsKey("lead") && walkTrack.ContainsKey("cycle") && walkTrack.ContainsKey("tail"), "frames.json 慢走元数据与轨道完整");
+            var vaultMeta = (Dictionary<string, object>)actions["翻上窗沿"];
+            var vaultSegs = (Dictionary<string, object>)vaultMeta["segments"];
+            Check(Convert.ToInt32(vaultMeta["frameCount"]) == vaultN && vaultSegs.ContainsKey("vault") && vaultSegs.ContainsKey("sit"), "frames.json 翻上窗沿分段元数据完整");
+        }
+
+        static void CheckThrows(Action action, string name) {
+            bool threw = false;
+            try { action(); } catch (Exception) { threw = true; }
+            Check(threw, name);
+        }
+
+        static Color PixelAt(BitmapSource bmp, int x, int y) {
+            var fmt = new FormatConvertedBitmap(bmp, PixelFormats.Bgra32, null, 0);
+            byte[] px = new byte[4];
+            fmt.CopyPixels(new Int32Rect(x, y, 1, 1), px, 4, 0);
+            return Color.FromArgb(px[3], px[2], px[1], px[0]);
+        }
+
+        static BitmapSource MakeSolidBitmap(int width, int height, Color c) {
+            byte[] pixels = new byte[width * height * 4];
+            for (int i = 0; i < pixels.Length; i += 4) {
+                pixels[i] = c.B; pixels[i + 1] = c.G; pixels[i + 2] = c.R; pixels[i + 3] = c.A;
+            }
+            BitmapSource bmp = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
+            bmp.Freeze();
+            return bmp;
+        }
+
+        static bool SameColor(Color a, Color b) {
+            return a.A == b.A && a.R == b.R && a.G == b.G && a.B == b.B;
+        }
+
+        // 验证皮肤编辑器核心数据、单帧替换补齐、位移透明、撤销重做、改色、静态回退、SaveCopy 与 ZIP 往返兼容。
+        static void CheckSkinEditor(string root) {
+            string editorRoot = Path.Combine(root, "skin-editor");
+            string srcRoot = Path.Combine(editorRoot, "src-skins");
+            string srcDir = Path.Combine(srcRoot, "light-pack");
+            Directory.CreateDirectory(srcDir);
+
+            var utf8 = new System.Text.UTF8Encoding(false);
+            PetGesture smile = PetGesture.Find("微笑");
+            PetGesture sit = PetGesture.Find("坐下");
+            PetGesture walk = PetGesture.Walk;
+            int walkFrames = SkinPack.FrameCount(walk);
+            int walkLastIndex = walkFrames - 1;
+            int walkHeight = SkinPack.ExpectedSheetHeight(walk);
+
+            Color red = Color.FromArgb(255, 180, 60, 60);
+            Color green = Color.FromArgb(255, 20, 200, 20);
+            Color blue = Color.FromArgb(255, 40, 80, 220);
+            Color targetBlue = Color.FromArgb(255, 60, 120, 210);
+
+            // 1. 构造轻量静态/缺帧源包（含可选 frames.json，缺坐下，慢走为单图），保留原始字节用于校验源包不覆盖。
+            string srcManifestPath = Path.Combine(srcDir, "skin.json");
+            string srcFramesPath = Path.Combine(srcDir, "frames.json");
+            string srcIdlePath = Path.Combine(srcDir, "idle.png");
+            string srcSmilePath = Path.Combine(srcDir, smile.Name + ".png");
+            string srcWalkPath = Path.Combine(srcDir, walk.Name + ".png");
+            string framesText = "{\"format\":1,\"note\":\"keep-frames\"}";
+            File.WriteAllText(srcManifestPath, "{\"format\":1,\"name\":\"light-pack\",\"author\":\"甲\",\"baseOutfit\":\"white\",\"fallback\":\"idle\"}", utf8);
+            File.WriteAllText(srcFramesPath, framesText, utf8);
+            SaveSolidPng(srcIdlePath, 192, 208, red.B, red.G, red.R);
+            SaveSolidPng(srcSmilePath, 192, 208, green.B, green.G, green.R);
+            SaveSolidPng(srcWalkPath, 192, 208, red.B, red.G, red.R);
+            byte[] origManifest = File.ReadAllBytes(srcManifestPath);
+            byte[] origIdle = File.ReadAllBytes(srcIdlePath);
+            byte[] origWalk = File.ReadAllBytes(srcWalkPath);
+
+            SkinEditorDocument doc = SkinEditorDocument.Open(srcDir);
+            Check(doc.Name == "light-pack" && doc.Author == "甲" && doc.BaseOutfit == "white" && doc.Fallback == "idle", "编辑器打开源包元数据一致");
+            Check(!doc.IsDirty && !doc.CanUndo && !doc.CanRedo, "初始文档干净且无撤销重做栈");
+            Check(doc.Has(null) && doc.Has(smile) && doc.Has(walk) && !doc.Has(sit), "Has 区分实存与缺失动作");
+
+            // 2. 静态回退：缺帧动作返回 idle 静态图，Frame 对单图兼容任意格索引。
+            BitmapSource sitSheet = doc.GetSheet(sit);
+            Check(sitSheet != null && sitSheet.IsFrozen && sitSheet.PixelWidth == 192 && sitSheet.PixelHeight == 208 &&
+                SameColor(PixelAt(sitSheet, 10, 10), red), "缺帧动作按 idle 静态回退");
+            BitmapSource sitFrame = SkinEditorBitmap.Frame(sitSheet, 5);
+            Check(sitFrame != null && sitFrame.IsFrozen && sitFrame.PixelWidth == 192 && sitFrame.PixelHeight == 208 &&
+                SameColor(PixelAt(sitFrame, 10, 10), red), "静态图按任意格号重复取帧");
+
+            // 3. 单帧替换补齐到走路末附帧，null 片直接返回单帧。
+            BitmapSource blueFrame = MakeSolidBitmap(192, 208, blue);
+            BitmapSource expandedWalk = SkinEditorBitmap.Replace(doc.GetSheet(walk), walk, walkLastIndex, blueFrame);
+            Check(expandedWalk != null && expandedWalk.IsFrozen && expandedWalk.PixelWidth == 1536 && expandedWalk.PixelHeight == walkHeight, "单图慢走替换末附帧自动平铺补齐整图");
+            Check(SameColor(PixelAt(SkinEditorBitmap.Frame(expandedWalk, 0), 10, 10), red), "补齐后首帧保留原静态图");
+            Check(SameColor(PixelAt(SkinEditorBitmap.Frame(expandedWalk, walkLastIndex - 1), 10, 10), red), "补齐后附帧前格保留原静态图");
+            Check(SameColor(PixelAt(SkinEditorBitmap.Frame(expandedWalk, walkLastIndex), 10, 10), blue), "补齐后末附帧为替换帧");
+
+            BitmapSource idleReplaced = SkinEditorBitmap.Replace(doc.GetSheet(null), null, 0, blueFrame);
+            Check(idleReplaced != null && idleReplaced.IsFrozen && idleReplaced.PixelWidth == 192 && idleReplaced.PixelHeight == 208 &&
+                SameColor(PixelAt(idleReplaced, 0, 0), blue), "null 片替换直接返回单帧");
+
+            // 4. 位移透明：正负偏移后空出边缘全透明，有效区保留原色。
+            BitmapSource shifted = SkinEditorBitmap.Shift(blueFrame, 12, -8);
+            Check(shifted != null && shifted.IsFrozen && shifted.PixelWidth == 192 && shifted.PixelHeight == 208, "位移返回冻结单帧");
+            Check(PixelAt(shifted, 0, 10).A == 0 && PixelAt(shifted, 11, 10).A == 0 &&
+                PixelAt(shifted, 100, 200).A == 0 && PixelAt(shifted, 100, 207).A == 0, "位移空出左底边透明");
+            Check(SameColor(PixelAt(shifted, 12, 0), blue) && SameColor(PixelAt(shifted, 191, 199), blue), "位移有效区像素无损");
+            BitmapSource shiftedBack = SkinEditorBitmap.Shift(blueFrame, -10, 10);
+            Check(PixelAt(shiftedBack, 182, 50).A == 0 && PixelAt(shiftedBack, 50, 0).A == 0 &&
+                SameColor(PixelAt(shiftedBack, 0, 10), blue), "反向位移空出右顶边透明");
+
+            // 5. 写入与撤销重做（仅图片）。
+            doc.SetSheet(walk, expandedWalk);
+            Check(doc.IsDirty && doc.CanUndo && !doc.CanRedo && doc.GetSheet(walk).PixelWidth == 1536, "SetSheet 标记脏并入撤销栈");
+            doc.Undo();
+            Check(doc.GetSheet(walk).PixelWidth == 192 && doc.GetSheet(walk).PixelHeight == 208 && doc.CanRedo, "撤销恢复单图慢走");
+            doc.Redo();
+            Check(doc.GetSheet(walk).PixelWidth == 1536 && doc.GetSheet(walk).PixelHeight == walkHeight && !doc.CanRedo, "重做恢复补齐后慢走");
+
+            // 6. 单图改色（无匹配返回同引用、保留明暗透明度）与取色全套改色及一次撤销。
+            BitmapSource smileImg = doc.GetSheet(smile);
+            Check(Object.ReferenceEquals(SkinEditorBitmap.Recolor(smileImg, red, targetBlue, 20), smileImg), "无匹配改色返回原引用");
+
+            byte[] samplePx = new byte[192 * 208 * 4];
+            Action<int, Color> setSample = delegate(int x, Color c) {
+                int o = x * 4;
+                samplePx[o] = c.B; samplePx[o + 1] = c.G; samplePx[o + 2] = c.R; samplePx[o + 3] = c.A;
+            };
+            setSample(0, Color.FromArgb(0, red.R, red.G, red.B));
+            setSample(1, Color.FromArgb(128, red.R, red.G, red.B));
+            setSample(2, Color.FromArgb(255, 150, 50, 50));
+            setSample(3, red);
+            setSample(4, green);
+            BitmapSource sampleBmp = BitmapSource.Create(192, 208, 96, 96, PixelFormats.Bgra32, null, samplePx, 192 * 4);
+            sampleBmp.Freeze();
+            BitmapSource recoloredSample = SkinEditorBitmap.Recolor(sampleBmp, red, targetBlue, 55);
+            Check(!Object.ReferenceEquals(recoloredSample, sampleBmp) && recoloredSample.IsFrozen, "命中改色返回冻结新图");
+            Color p0 = PixelAt(recoloredSample, 0, 0), p1 = PixelAt(recoloredSample, 1, 0),
+                p2 = PixelAt(recoloredSample, 2, 0), p3 = PixelAt(recoloredSample, 3, 0), p4 = PixelAt(recoloredSample, 4, 0);
+            Check(p0.A == 0 && p1.A == 128 && p1.B > p1.R && p3.A == 255 && p3.B > p3.R, "改色保留透明与半透明通道");
+            Check(p2.A == 255 && p2.B > p2.R && (p2.R + p2.G + p2.B) < (p3.R + p3.G + p3.B), "改色保留原像素明暗层次");
+            Check(SameColor(p4, green), "改色不影响容差外颜色");
+
+            Color picked = PixelAt(doc.GetSheet(null), 10, 10);
+            int changed = doc.RecolorAll(picked, targetBlue, 30);
+            Check(changed == 2 && !doc.Has(sit), "取色全套改色仅处理实存且匹配的 PNG");
+            Check(PixelAt(doc.GetSheet(null), 10, 10).B > PixelAt(doc.GetSheet(null), 10, 10).R, "全套改色更新 idle.png");
+            Check(PixelAt(SkinEditorBitmap.Frame(doc.GetSheet(walk), 0), 10, 10).B > PixelAt(SkinEditorBitmap.Frame(doc.GetSheet(walk), 0), 10, 10).R, "全套改色更新慢走匹配帧");
+            Check(SameColor(PixelAt(doc.GetSheet(smile), 10, 10), green), "全套改色不改动不匹配动作");
+            doc.Undo();
+            Check(SameColor(PixelAt(doc.GetSheet(null), 10, 10), red) &&
+                SameColor(PixelAt(SkinEditorBitmap.Frame(doc.GetSheet(walk), 0), 10, 10), red), "全套改色一次撤销还原全部图片");
+            doc.Redo();
+            Check(PixelAt(doc.GetSheet(null), 10, 10).B > PixelAt(doc.GetSheet(null), 10, 10).R &&
+                PixelAt(SkinEditorBitmap.Frame(doc.GetSheet(walk), 0), 10, 10).B > PixelAt(SkinEditorBitmap.Frame(doc.GetSheet(walk), 0), 10, 10).R, "全套改色一次重做生效");
+
+            // 7. SaveCopy 保存新子目录、置干净、源包不覆盖，并验证 base 回退落盘。
+            SkinPack copySameRoot = doc.SaveCopy(srcRoot);
+            Check(copySameRoot != null && !doc.IsDirty, "SaveCopy 保存成功并清除脏标记");
+            Check(!Path.GetFullPath(copySameRoot.Folder).Equals(Path.GetFullPath(srcDir), StringComparison.OrdinalIgnoreCase), "同根目录 SaveCopy 生成新子目录不覆盖源包");
+            Check(File.ReadAllBytes(srcManifestPath).SequenceEqual(origManifest) &&
+                File.ReadAllBytes(srcIdlePath).SequenceEqual(origIdle) &&
+                File.ReadAllBytes(srcWalkPath).SequenceEqual(origWalk), "源包文件内容未被覆盖");
+            BitmapSource savedWalk = copySameRoot.LoadSheet(walk);
+            Check(savedWalk != null && savedWalk.PixelWidth == 1536 && savedWalk.PixelHeight == walkHeight &&
+                SameColor(PixelAt(SkinEditorBitmap.Frame(savedWalk, walkLastIndex), 10, 10), blue), "SaveCopy 慢走末附帧可由 SkinPack 加载");
+            BitmapSource savedSitIdle = copySameRoot.LoadSheet(sit);
+            Check(savedSitIdle != null && savedSitIdle.PixelWidth == 192 && savedSitIdle.PixelHeight == 208 &&
+                PixelAt(savedSitIdle, 10, 10).B > PixelAt(savedSitIdle, 10, 10).R, "SaveCopy 缺动作按改色后 idle 回退");
+
+            doc.Name = "轻包改";
+            doc.Author = "乙";
+            doc.Fallback = "base";
+            string outRoot = Path.Combine(editorRoot, "out-skins");
+            SkinPack copyBase = doc.SaveCopy(outRoot);
+            Check(copyBase != null && !doc.IsDirty && copyBase.Name == "轻包改" && copyBase.Author == "乙" &&
+                copyBase.Fallback == "base" && copyBase.LoadSheet(sit) == null, "SaveCopy 保存修改元数据与 base 回退");
+
+            // 8. ZIP 往返与原 ZIP 不覆盖，WriteFiles 落盘且不改变 Dirty。
+            string zipPath = Path.Combine(editorRoot, "export.zip");
+            SkinEditorArchive.Export(doc, zipPath);
+            Check(File.Exists(zipPath) && new FileInfo(zipPath).Length > 0, "导出皮肤 ZIP 成功");
+            byte[] origZip = File.ReadAllBytes(zipPath);
+            CheckThrows(delegate { SkinEditorArchive.Export(doc, zipPath); }, "导出已存在 ZIP 拒绝覆盖");
+            Check(File.ReadAllBytes(zipPath).SequenceEqual(origZip), "拒绝覆盖后原 ZIP 字节不变");
+
+            SkinEditorDocument fromZip = SkinEditorArchive.Open(zipPath);
+            Check(fromZip != null && !fromZip.IsDirty && fromZip.Name == "轻包改" && fromZip.Author == "乙" &&
+                fromZip.BaseOutfit == "white" && fromZip.Fallback == "base", "ZIP 往返元数据一致");
+            Check(fromZip.Has(null) && fromZip.Has(smile) && fromZip.Has(walk) && !fromZip.Has(sit), "ZIP 往返动作存在性一致");
+            BitmapSource zipWalk = fromZip.GetSheet(walk);
+            Check(zipWalk != null && zipWalk.IsFrozen && zipWalk.PixelWidth == 1536 && zipWalk.PixelHeight == walkHeight &&
+                PixelAt(SkinEditorBitmap.Frame(zipWalk, 0), 10, 10).B > PixelAt(SkinEditorBitmap.Frame(zipWalk, 0), 10, 10).R &&
+                SameColor(PixelAt(SkinEditorBitmap.Frame(zipWalk, walkLastIndex), 10, 10), blue), "ZIP 往返保留改色与慢走末附帧");
+
+            fromZip.SetSheet(sit, blueFrame);
+            Check(fromZip.IsDirty && fromZip.Has(sit), "ZIP 打开文档可继续编辑");
+            string writeDir = Path.Combine(editorRoot, "write-files");
+            Directory.CreateDirectory(writeDir);
+            fromZip.WriteFiles(writeDir);
+            Check(fromZip.IsDirty && SkinPack.Load(writeDir).LoadSheet(sit) != null, "WriteFiles 落盘合法且不改变 Dirty");
+            string writtenFramesPath = Path.Combine(writeDir, "frames.json");
+            Check(File.Exists(writtenFramesPath) && File.ReadAllText(writtenFramesPath, utf8) == framesText, "ZIP 往返后 WriteFiles 保留可选 frames.json");
+            fromZip.Reset(sit);
+            Check(!fromZip.Has(sit), "Reset 将新增动作恢复为未提供");
+
+            // 9. 非法尺寸与非真实 PNG 严格校验。
+            byte[] validIdlePng = SkinEditorBitmap.Encode(MakeSolidBitmap(192, 208, red));
+            BitmapSource decodedIdle = SkinEditorBitmap.Decode(validIdlePng, null);
+            Check(decodedIdle != null && decodedIdle.IsFrozen && decodedIdle.PixelWidth == 192 && decodedIdle.PixelHeight == 208, "Encode/Decode 合法单图往返");
+            byte[] badSquarePng = SkinEditorBitmap.Encode(MakeSolidBitmap(128, 128, red));
+            byte[] oneRowSheetPng = SkinEditorBitmap.Encode(MakeSolidBitmap(1536, 208, red));
+            byte[] wrongWalkHeightPng = SkinEditorBitmap.Encode(MakeSolidBitmap(1536, walkHeight + 208, red));
+            byte[] fakePngHeader = {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+                0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0xD0
+            };
+            CheckThrows(delegate { SkinEditorBitmap.Decode(badSquarePng, null); }, "idle 拒绝 128x128 非法尺寸");
+            CheckThrows(delegate { SkinEditorBitmap.Decode(oneRowSheetPng, null); }, "idle 拒绝 1536x208 图集尺寸");
+            CheckThrows(delegate { SkinEditorBitmap.Decode(badSquarePng, walk); }, "动作拒绝 128x128 非法尺寸");
+            CheckThrows(delegate { SkinEditorBitmap.Decode(oneRowSheetPng, walk); }, "慢走拒绝缺少附帧高度的整图尺寸");
+            CheckThrows(delegate { SkinEditorBitmap.Decode(wrongWalkHeightPng, walk); }, "慢走拒绝多行错误整图尺寸");
+            CheckThrows(delegate { SkinEditorBitmap.Decode(new byte[] { 1, 2, 3, 4 }, null); }, "拒绝非 PNG 字节");
+            CheckThrows(delegate { SkinEditorBitmap.Decode(fakePngHeader, null); }, "拒绝仅含 PNG 头的截断假图");
+
+            // 10. 截断动作 PNG（保留合法 PNG/IHDR 头）：Open 阶段即拒载并报告动作文件名。
+            string brokenDir = Path.Combine(editorRoot, "broken-action");
+            Directory.CreateDirectory(brokenDir);
+            File.WriteAllBytes(Path.Combine(brokenDir, "skin.json"), origManifest);
+            File.WriteAllBytes(Path.Combine(brokenDir, "idle.png"), validIdlePng);
+            File.WriteAllBytes(Path.Combine(brokenDir, smile.Name + ".png"), validIdlePng.Take(33).ToArray());
+            string openErr = null;
+            try { SkinEditorDocument.Open(brokenDir); } catch (Exception ex) { openErr = ex.Message; }
+            Check(openErr != null && openErr.Contains(smile.Name + ".png"), "截断动作 PNG 在 Open 即抛带动作文件名异常");
+        }
+
+        // 验证第三方角色主包、独立服装、旧包兼容、自定义动作与 ZIP 往返、同 id 安装更新、Catalog/对话归属及独立好感。
+        static void CheckCharacters(string root) {
+            string roleRoot = Path.Combine(root, "characters");
+            string skinsDir = Path.Combine(roleRoot, "Skins");
+            Directory.CreateDirectory(skinsDir);
+
+            var utf8 = new System.Text.UTF8Encoding(false);
+            PetGesture walk = PetGesture.Walk;
+            PetGesture run = PetGesture.Run;
+            PetGesture sit = PetGesture.Find("坐下");
+            Color cloudColor = Color.FromArgb(255, 70, 140, 220);
+            Color rainColor = Color.FromArgb(255, 160, 90, 210);
+            Color walkColor = Color.FromArgb(255, 30, 180, 90);
+            Color runColor = Color.FromArgb(255, 220, 140, 30);
+            Color saluteColor = Color.FromArgb(255, 40, 190, 120);
+
+            // 1. 新主包创建、人设/道具/头像、标准动作与自定义动作校验，以及 ZIP 导出/导入往返。
+            BitmapSource cloudIdle = MakeSolidBitmap(192, 208, cloudColor);
+            BitmapSource cloudAvatar = MakeSolidBitmap(120, 120, Color.FromArgb(255, 90, 170, 240));
+            SkinEditorDocument roleDoc = SkinEditorDocument.CreateRole("character", "cloud", "default", "云汐", "white", cloudIdle);
+            Check(roleDoc.Kind == "character" && roleDoc.CharacterId == "cloud" && roleDoc.OutfitId == "default" &&
+                roleDoc.IsRole && roleDoc.IsCharacter && !roleDoc.IsExtension &&
+                roleDoc.Name == "云汐" && roleDoc.BaseOutfit == "white" && roleDoc.Fallback == "idle", "新建角色主包元数据");
+            roleDoc.Author = "作者甲";
+            roleDoc.Version = "1.0";
+            roleDoc.Persona = "你是云汐，温柔理性。";
+            roleDoc.PropName = "折扇";
+            roleDoc.PropReply = "轻摇折扇。";
+            roleDoc.Avatar = cloudAvatar;
+            roleDoc.SetSheet(walk, MakeSolidBitmap(1536, SkinPack.ExpectedSheetHeight(walk), walkColor));
+            roleDoc.SetSheet(run, MakeSolidBitmap(192, 208, runColor));
+
+            var salute = new CharacterAction {
+                id = "salute",
+                name = "敬礼",
+                aliases = new[] { "行礼" },
+                delays = new[] { 100, 100, 100, 120, 120, 180 },
+                idleWeight = 5,
+                reply = "向你致意。"
+            };
+            salute.Validate();
+            Check(salute.FileName == "action-salute.png" && salute.Key == "custom:salute", "自定义动作文件名与键");
+            CheckThrows(delegate { new CharacterAction { id = "BadId", name = "错", delays = new[] { 100 } }.Validate(); }, "拒绝非法自定义动作 id");
+            CheckThrows(delegate { new CharacterAction { id = "fast", name = "过快", delays = new[] { 10 } }.Validate(); }, "拒绝低于 20ms 的自定义动作帧时长");
+            CheckThrows(delegate { new CharacterAction { id = "heavy", name = "超重", delays = new[] { 100 }, idleWeight = 101 }.Validate(); }, "拒绝超范围 idleWeight");
+
+            BitmapSource saluteSheet = MakeSolidBitmap(1536, 208, saluteColor);
+            BitmapSource decodedSalute = CharacterActions.Decode(SkinEditorBitmap.Encode(saluteSheet), salute);
+            Check(decodedSalute != null && decodedSalute.IsFrozen && decodedSalute.PixelWidth == 1536 && decodedSalute.PixelHeight == 208, "自定义动作合规图集解码");
+            CheckThrows(delegate { CharacterActions.Decode(SkinEditorBitmap.Encode(MakeSolidBitmap(128, 128, saluteColor)), salute); }, "自定义动作拒绝非法尺寸");
+
+            roleDoc.SetAction(salute, saluteSheet);
+            roleDoc.SetAction(new CharacterAction { id = "spin", name = "转圈", delays = new[] { 120 }, idleWeight = 0 }, MakeSolidBitmap(192, 208, runColor));
+            Check(roleDoc.Actions != null && roleDoc.Actions.Length == 2 && roleDoc.GetActionSheet("spin") != null, "文档新增自定义动作");
+            roleDoc.RemoveAction("spin");
+            Check(roleDoc.Actions.Length == 1 && roleDoc.GetActionSheet("spin") == null && roleDoc.GetActionSheet("salute") != null, "文档移除自定义动作");
+
+            string roleZip = Path.Combine(roleRoot, "cloud.zip");
+            SkinEditorArchive.Export(roleDoc, roleZip);
+            SkinEditorDocument fromZip = SkinEditorArchive.Open(roleZip);
+            Check(fromZip.IsCharacter && fromZip.CharacterId == "cloud" && fromZip.OutfitId == "default" &&
+                fromZip.Name == "云汐" && fromZip.Author == "作者甲" && fromZip.Version == "1.0" &&
+                fromZip.Persona != null && fromZip.Persona.Trim() == "你是云汐，温柔理性。" &&
+                fromZip.PropName == "折扇" && fromZip.PropReply == "轻摇折扇。" &&
+                fromZip.Avatar != null && fromZip.Avatar.PixelWidth == 120 && fromZip.Avatar.PixelHeight == 120, "主包 ZIP 往返保留人设、道具与头像");
+            Check(fromZip.Actions != null && fromZip.Actions.Length == 1 &&
+                fromZip.Actions[0].id == "salute" && fromZip.Actions[0].name == "敬礼" &&
+                fromZip.Actions[0].aliases != null && fromZip.Actions[0].aliases.Contains("行礼") &&
+                fromZip.Actions[0].delays != null && fromZip.Actions[0].delays.Length == 6 &&
+                fromZip.Actions[0].reply == "向你致意。" &&
+                fromZip.GetActionSheet("salute") != null && fromZip.GetActionSheet("salute").PixelWidth == 1536, "主包 ZIP 往返保留自定义动作与图集");
+
+            // 运行时目录与 ZIP 导入使用同一契约；扩展不能改主包身份。
+            string invalidDir = Path.Combine(roleRoot, "invalid-contract");
+            Directory.CreateDirectory(invalidDir);
+            File.WriteAllBytes(Path.Combine(invalidDir, "idle.png"), SkinEditorBitmap.Encode(cloudIdle));
+            string invalidManifest = Path.Combine(invalidDir, "skin.json");
+            foreach (string invalid in new[] {
+                "{\"format\":1,\"kind\":\"character\",\"characterId\":\"cloud\",\"outfitId\":\"other\",\"name\":\"Bad\"}",
+                "{\"format\":1,\"kind\":\"character\",\"characterId\":\"con\",\"name\":\"Bad\"}",
+                "{\"format\":1,\"kind\":\"character\",\"characterId\":\"cloud\",\"name\":\"Bad\",\"fallback\":\"base\"}",
+                "{\"format\":1,\"kind\":\"outfit\",\"characterId\":\"cloud\",\"outfitId\":\"rain\",\"name\":\"Bad\",\"propName\":\"override\"}" }) {
+                File.WriteAllText(invalidManifest, invalid, utf8);
+                CheckThrows(delegate { SkinPack.Load(invalidDir); }, "目录导入拒绝非法角色清单");
+            }
+            File.WriteAllText(invalidManifest, "{\"format\":1,\"kind\":\"outfit\",\"characterId\":\"cloud\",\"outfitId\":\"rain\",\"name\":\"Bad\"}", utf8);
+            File.WriteAllText(Path.Combine(invalidDir, "persona.md"), "禁止覆盖", utf8);
+            CheckThrows(delegate { SkinPack.Load(invalidDir); }, "目录导入拒绝服装人设");
+            string invalidZip = Path.Combine(roleRoot, "invalid-persona.zip");
+            using (var fs = File.Create(invalidZip))
+            using (var archive = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create)) {
+                foreach (string name in new[] { "skin.json", "idle.png", "persona.md" }) {
+                    var entry = archive.CreateEntry(name);
+                    using (var source = File.OpenRead(Path.Combine(invalidDir, name)))
+                    using (var target = entry.Open()) source.CopyTo(target);
+                }
+            }
+            CheckThrows(delegate { SkinEditorArchive.Open(invalidZip); }, "ZIP 导入拒绝服装人设");
+            SkinEditorDocument restrictedOutfit = SkinEditorDocument.CreateRole("outfit", "cloud", "test", "测试", "original", cloudIdle);
+            CheckThrows(delegate { restrictedOutfit.PropName = "覆盖"; }, "编辑器拒绝服装道具覆盖");
+
+            // 2. CharacterManager.Install 安装、同 id 冲突拒绝、replace=true 更新、拒绝旧格式文档，及独立服装安装。
+            SkinPack installed = CharacterManager.Install(skinsDir, fromZip, false);
+            Check(installed != null && installed.Key == "role:cloud:default" && installed.IsCharacter && installed.IsRole && !installed.IsExtension, "Install 安装角色主包");
+            CheckThrows(delegate { CharacterManager.Install(skinsDir, fromZip, false); }, "Install 同 id 未允许替换时拒覆");
+            fromZip.Version = "1.1";
+            fromZip.Persona = "你是云汐，新版人设。";
+            SkinPack updated = CharacterManager.Install(skinsDir, fromZip, true);
+            Check(updated != null && updated.Key == "role:cloud:default" && updated.Version == "1.1" &&
+                updated.Persona != null && updated.Persona.Trim() == "你是云汐，新版人设。" &&
+                updated.Avatar != null && updated.Avatar.IsFrozen && updated.Avatar.PixelWidth == 120 && updated.Avatar.PixelHeight == 120, "Install 同 id 允许替换时更新主包");
+            Check(updated.Has(walk) && updated.HasAnimation(walk) &&
+                updated.Has(run) && !updated.HasAnimation(run) &&
+                !updated.Has(sit) && !updated.HasAnimation(sit), "Has 与 HasAnimation 区分整图、静图与缺失动作");
+            BitmapSource cloudSitFb = updated.LoadSheet(sit);
+            Check(cloudSitFb != null && cloudSitFb.PixelWidth == 192 && cloudSitFb.PixelHeight == 208 &&
+                SameColor(PixelAt(cloudSitFb, 10, 10), cloudColor), "主包缺动作仅回退同衣 idle");
+            Check(CharacterActions.Match(updated, "敬礼") != null && CharacterActions.Match(updated, "行礼") != null &&
+                CharacterActions.Match(updated, "salute") != null && CharacterActions.Match(updated, "custom:salute") != null &&
+                CharacterActions.Match(updated, "不存在") == null, "自定义动作按名称/别名/id/Key 匹配");
+            CharacterAction pickedAction = CharacterActions.Pick(updated, new Random(1));
+            Check(pickedAction == null || pickedAction.id == "salute", "Pick 返回空或包内合法自定义动作");
+
+            SkinEditorDocument legacyDoc = SkinEditorDocument.Create("original");
+            Check(!legacyDoc.IsRole && !legacyDoc.IsCharacter && !legacyDoc.IsExtension, "旧模板文档非新角色格式");
+            CheckThrows(delegate { CharacterManager.Install(skinsDir, legacyDoc, false); }, "Install 拒绝旧格式皮肤文档");
+
+            SkinEditorDocument rainDoc = SkinEditorDocument.CreateRole("outfit", "cloud", "rain", "雨衣", "navy", MakeSolidBitmap(192, 208, rainColor));
+            rainDoc.Version = "1.0";
+            SkinPack rainInstalled = CharacterManager.Install(skinsDir, rainDoc, false);
+            Check(rainInstalled != null && rainInstalled.Key == "role:cloud:rain" && rainInstalled.IsExtension && rainInstalled.IsRole && !rainInstalled.IsCharacter &&
+                rainInstalled.CharacterId == "cloud" && rainInstalled.OutfitId == "rain" && rainInstalled.Fallback == "idle" &&
+                String.IsNullOrEmpty(rainInstalled.Persona) && rainInstalled.Actions != null && rainInstalled.Actions.Length == 0, "Install 安装独立服装扩展");
+            BitmapSource rainSitFb = rainInstalled.LoadSheet(sit);
+            Check(rainSitFb != null && rainSitFb.PixelWidth == 192 && rainSitFb.PixelHeight == 208 &&
+                SameColor(PixelAt(rainSitFb, 10, 10), rainColor), "独立服装缺动作仅回退同衣 idle");
+            Check(CharacterActions.Pick(rainInstalled, new Random(1)) == null, "无自定义动作时 Pick 返回 null");
+
+            // 3. 混合旧 v1 皮肤、指向小丝侑扩展、缺主包扩展与非法角色包，验证 Discover 兼容与坏包隔离。
+            string legacyDir = Path.Combine(skinsDir, "legacy-v1");
+            string teaDir = Path.Combine(skinsDir, "tea-outfit");
+            string orphanDir = Path.Combine(skinsDir, "orphan-outfit");
+            string badRoleXDir = Path.Combine(skinsDir, "bad-role-x");
+            string badDefaultDir = Path.Combine(skinsDir, "bad-outfit-default");
+            string badIdDir = Path.Combine(skinsDir, "bad-id");
+            foreach (string dir in new[] { legacyDir, teaDir, orphanDir, badRoleXDir, badDefaultDir, badIdDir }) Directory.CreateDirectory(dir);
+
+            File.WriteAllText(Path.Combine(legacyDir, "skin.json"), "{\"format\":1,\"name\":\"旧花影\",\"baseOutfit\":\"white\"}", utf8);
+            SaveSolidPng(Path.Combine(legacyDir, "idle.png"), 192, 208, 12, 34, 56);
+            File.WriteAllText(Path.Combine(teaDir, "skin.json"), "{\"format\":1,\"kind\":\"outfit\",\"characterId\":\"xiaosiyou\",\"outfitId\":\"tea\",\"name\":\"茶会\",\"version\":\"1.0\"}", utf8);
+            SaveSolidPng(Path.Combine(teaDir, "idle.png"), 192, 208, 56, 78, 90);
+            File.WriteAllText(Path.Combine(orphanDir, "skin.json"), "{\"format\":1,\"kind\":\"outfit\",\"characterId\":\"ghost\",\"outfitId\":\"mist\",\"name\":\"孤衣\",\"version\":\"1.0\"}", utf8);
+            SaveSolidPng(Path.Combine(orphanDir, "idle.png"), 192, 208, 90, 90, 90);
+            File.WriteAllText(Path.Combine(badRoleXDir, "skin.json"), "{\"format\":1,\"kind\":\"character\",\"characterId\":\"xiaosiyou\",\"outfitId\":\"default\",\"name\":\"越权\"}", utf8);
+            SaveSolidPng(Path.Combine(badRoleXDir, "idle.png"), 192, 208, 10, 10, 10);
+            File.WriteAllText(Path.Combine(badDefaultDir, "skin.json"), "{\"format\":1,\"kind\":\"outfit\",\"characterId\":\"cloud\",\"outfitId\":\"default\",\"name\":\"禁默认\"}", utf8);
+            SaveSolidPng(Path.Combine(badDefaultDir, "idle.png"), 192, 208, 10, 10, 10);
+            File.WriteAllText(Path.Combine(badIdDir, "skin.json"), "{\"format\":1,\"kind\":\"character\",\"characterId\":\"BadId\",\"outfitId\":\"default\",\"name\":\"坏标识\"}", utf8);
+            SaveSolidPng(Path.Combine(badIdDir, "idle.png"), 192, 208, 10, 10, 10);
+
+            foreach (string bad in new[] { badRoleXDir, badDefaultDir, badIdDir }) {
+                string cur = bad;
+                CheckThrows(delegate { SkinPack.Load(cur); }, "非法角色包 Load 抛出异常：" + Path.GetFileName(cur));
+            }
+
+            var discoverErrors = new List<string>();
+            List<SkinPack> packs = SkinPack.Discover(skinsDir, discoverErrors);
+            Check(packs.Count == 5 && discoverErrors.Count >= 3, "Discover 返回合法主包/扩展/孤衣/旧包并隔离坏包");
+            Check(packs.Count(p => p.Key == "role:cloud:default") == 1 &&
+                packs.Single(p => p.Key == "role:cloud:default").Version == "1.1", "同 id 更新后目录仅保留一份最新主包");
+
+            SkinPack legacyPack = packs.Single(p => p.Key == "skin:legacy-v1");
+            Check(legacyPack.Kind == "skin" && legacyPack.CharacterId == "xiaosiyou" &&
+                !legacyPack.IsRole && !legacyPack.IsCharacter && !legacyPack.IsExtension &&
+                legacyPack.Actions != null && legacyPack.Actions.Length == 0, "旧 v1 皮肤包字段与兼容属性保持不变");
+            SkinPack teaPack = packs.Single(p => p.Key == "role:xiaosiyou:tea");
+            Check(teaPack.IsExtension && teaPack.CharacterId == "xiaosiyou" && teaPack.BaseOutfit == "original" && teaPack.Fallback == "idle", "指向小丝侑的扩展服装按默认基底与 idle 回退加载");
+            Check(packs.Any(p => p.Key == "role:ghost:mist" && p.IsExtension), "Discover 保留缺主包的独立服装扩展");
+
+            // 4. CharacterCatalog 索引切换与 Conversation 新建归属、旧对话兼容。
+            try {
+                CharacterCatalog.Select(null);
+                CharacterCatalog.Refresh(packs);
+                Check(CharacterCatalog.ActiveId == "xiaosiyou" && CharacterCatalog.ActivePack == null, "Catalog 默认激活内置小丝侑");
+                Check(CharacterCatalog.Main("xiaosiyou") == null && CharacterCatalog.Available("xiaosiyou"), "小丝侑无外部主包但可用");
+                Check(CharacterCatalog.Main("cloud") != null && CharacterCatalog.Main("cloud").Key == "role:cloud:default" &&
+                    CharacterCatalog.Available("cloud") && CharacterCatalog.Name("cloud") == "云汐", "Catalog 索引第三方主包与名称");
+                Check(CharacterCatalog.Appearance("cloud") != null && CharacterCatalog.Appearance("cloud").Key == "role:cloud:default", "未切装时 Appearance 默认返回主包");
+                Check(CharacterCatalog.Head("cloud") != null && CharacterCatalog.Full("cloud") != null, "Catalog 返回第三方角色头像与全身图");
+                Check(CharacterCatalog.Main("ghost") == null && !CharacterCatalog.Available("ghost"), "缺主包角色不可用");
+
+                SkinPack rainPack = packs.Single(p => p.Key == "role:cloud:rain");
+                CharacterCatalog.Select(rainPack);
+                Check(CharacterCatalog.ActiveId == "cloud" && CharacterCatalog.ActivePack != null &&
+                    CharacterCatalog.ActivePack.Key == "role:cloud:rain" &&
+                    CharacterCatalog.Appearance("cloud") != null && CharacterCatalog.Appearance("cloud").Key == "role:cloud:rain", "Select 切换角色并记录外观");
+
+                string chatDir = Path.Combine(roleRoot, "chat");
+                Directory.CreateDirectory(chatDir);
+                var chatStore = new LocalChat(chatDir);
+                var convs = new Conversations(chatStore);
+                Conversation cloudConv = convs.Create("云汐对话");
+                Check(cloudConv.CharacterId == "cloud", "新建对话归属当前激活角色");
+
+                CharacterCatalog.Select(null);
+                Check(CharacterCatalog.ActiveId == "xiaosiyou" && CharacterCatalog.ActivePack == null, "Select(null) 切回小丝侑");
+                Check(CharacterCatalog.Appearance("cloud") != null && CharacterCatalog.Appearance("cloud").Key == "role:cloud:rain", "切回后保留其他角色上次所选外观");
+
+                Conversation defaultConv = convs.Create("小丝侑对话");
+                Check(defaultConv.CharacterId == "xiaosiyou", "切回小丝侑后新建对话归属 xiaosiyou");
+                // 验证混合记忆：明确保存的偏好共享，历史与各自人设只能进入对应的离线请求。
+                chatStore.Remember("QA_SHARED_PREFERENCE");
+                convs.Append(cloudConv, "user", "QA_CLOUD_HISTORY");
+                convs.Append(defaultConv, "user", "QA_BUILTIN_HISTORY");
+                var cloudSnapshot = chatStore.CaptureCharacterSnapshot("cloud", new[] { "敬礼" });
+                var builtInSnapshot = chatStore.CaptureCharacterSnapshot("xiaosiyou", new string[0]);
+                var payload = typeof(LocalChat).GetMethod("Payload", BindingFlags.NonPublic | BindingFlags.Instance);
+                var endpoint = new Endpoint { BaseUrl = "https://127.0.0.1", Model = "offline-QA" };
+                string cloudPayload = (string)payload.Invoke(chatStore, new object[] { endpoint, "test", "", null, false, cloudConv.Lines, false, true, null, "", cloudSnapshot });
+                string builtInPayload = (string)payload.Invoke(chatStore, new object[] { endpoint, "test", "", null, false, defaultConv.Lines, false, true, null, "", builtInSnapshot });
+                Check(cloudPayload.Contains("QA_SHARED_PREFERENCE") && builtInPayload.Contains("QA_SHARED_PREFERENCE") &&
+                    cloudPayload.Contains("QA_CLOUD_HISTORY") && !cloudPayload.Contains("QA_BUILTIN_HISTORY") &&
+                    builtInPayload.Contains("QA_BUILTIN_HISTORY") && !builtInPayload.Contains("QA_CLOUD_HISTORY") &&
+                    cloudPayload.Contains("新版人设") && !builtInPayload.Contains("新版人设"),
+                    "混合记忆共享偏好、隔离各角色历史和人设");
+
+
+                File.WriteAllText(Path.Combine(convs.Folder, "旧版记录.md"),
+                    "<!-- xiaosiyou {\"Id\":\"legacy-conv-1\",\"Pinned\":false} -->\n## 你\n\n旧问题\n", utf8);
+                var reloadedConvs = new Conversations(new LocalChat(chatDir));
+                Conversation reloadCloud = reloadedConvs.Items.FirstOrDefault(c => c.Id == cloudConv.Id);
+                Conversation reloadDefault = reloadedConvs.Items.FirstOrDefault(c => c.Id == defaultConv.Id);
+                Conversation reloadLegacy = reloadedConvs.Items.FirstOrDefault(c => c.Id == "legacy-conv-1");
+                Check(reloadCloud != null && reloadCloud.CharacterId == "cloud" &&
+                    reloadDefault != null && reloadDefault.CharacterId == "xiaosiyou" &&
+                    reloadLegacy != null && reloadLegacy.CharacterId == "xiaosiyou", "对话归属持久化且旧版无 CharacterId 对话默认归小丝侑");
+            } finally {
+                CharacterCatalog.Select(null);
+                CharacterCatalog.Refresh(new SkinPack[0]);
+            }
+
+            // 5. PetLife 独立好感、后台奖励与旧 pet-state.json 不串。
+            string lifeDir = Path.Combine(roleRoot, "life");
+            Directory.CreateDirectory(lifeDir);
+            var lifeStore = new LocalChat(lifeDir);
+            string today = DateTime.Now.ToString("yyyy-MM-dd");
+            lifeStore.Save("pet-state", new PetLifeState {
+                Mood = 78, Energy = 85, Affection = 32,
+                FirstMetDate = today, LastActiveDate = today, TodayDate = today,
+                FocusSynced = true
+            });
+            var life = new PetLife(lifeStore);
+            lifeStore.Life = life;
+            Check(life.Affection == 32 && life.BondLevel == 2, "旧 pet-state.json 归属小丝侑");
+
+            life.SwitchCharacter("cloud");
+            Check(Object.ReferenceEquals(lifeStore.Life, life), "SwitchCharacter 保持 LocalChat.Life 同一实例");
+            Check(life.Affection == 0 && life.BondLevel == 1, "第三方角色独立好感不继承小丝侑旧数据");
+            life.Interact("连续摸头");
+            Check(life.Affection == 2, "第三方角色前台互动计入自身好感");
+
+            life.InteractFor("xiaosiyou", "聊天");
+            Check(life.Affection == 2, "后台奖励小丝侑不串改当前角色好感");
+            string stateX = life.ChatStateFor("xiaosiyou", "original");
+            string stateC = life.ChatStateFor("cloud", "role:cloud:default");
+            Check(stateX != null && stateX.Contains("熟悉") && stateC != null && stateC.Contains("初识"), "ChatStateFor 按角色返回独立好感等级");
+
+            life.SwitchCharacter("xiaosiyou");
+            Check(life.Affection == 34, "小丝侑保留旧好感并计入后台奖励");
+            life.InteractFor("cloud", "戳脸");
+            Check(life.Affection == 34, "后台奖励第三方角色不串改小丝侑好感");
+
+            var lifeReload = new PetLife(new LocalChat(lifeDir));
+            Check(lifeReload.Affection == 34, "重启后小丝侑好感独立保留");
+            lifeReload.SwitchCharacter("cloud");
+            Check(lifeReload.Affection == 4, "重启后第三方角色前台与后台好感独立保留");
+        }
+
         [STAThread]
         public static int Main() {
             string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-"+Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try {
-                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckFourOutfitResources();
+                CheckHistory(); CheckStorage(root); CheckFocus(); CheckStride(); CheckFourOutfitResources(); CheckSkins(root); CheckSkinEditor(root);
+                CheckCharacters(root);
                 CheckPhysicsAndGeometry(); CheckPetLifeAcrossRounds(root); CheckDoNotDisturb(root);
                 CheckAssistant(root); CheckAdminLifecycle(root); CheckAdminDowngradeAndQueue(root);
                 CheckPrivacyAndFiltering(root); CheckImpactPolicyAndCrossTool(root); CheckCommandsAndFiles(root);
                 CheckMarkdown();
-                Console.WriteLine("History, conversations, focus, stride, 4-outfit resources, physics, life, DND, assistant, ADMIN, Markdown OK");
+                Console.WriteLine("History, conversations, focus, stride, 4-outfit resources, skins, skin editor, characters, physics, life, DND, assistant, ADMIN, Markdown OK");
                 return 0;
             } catch(Exception error) { Console.Error.WriteLine(error); return 1; }
             finally { Directory.Delete(root,true); }

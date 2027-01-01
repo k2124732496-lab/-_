@@ -51,8 +51,28 @@ namespace Xiaosiyou {
         readonly PetBubble bubble;
         System.Windows.Forms.NotifyIcon tray;
         int waiting;
+        readonly Dictionary<string, int> waitingByCharacter = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<PetGesture, BitmapSource[]> clips = new Dictionary<PetGesture, BitmapSource[]>();
+        readonly LinkedList<PetGesture> warmClipLru = new LinkedList<PetGesture>();
+        readonly Dictionary<PetGesture, LinkedListNode<PetGesture>> warmClipNodes = new Dictionary<PetGesture, LinkedListNode<PetGesture>>();
+        readonly Queue<PetGesture> preloadQueue = new Queue<PetGesture>();
+        readonly HashSet<PetGesture> preloadPending = new HashSet<PetGesture>();
+        bool preloadRunning;
+        int warmClipFrames;
+        PetGesture lastMotionClip;
+        const int MaxWarmClips = 6;
+        const int MaxWarmClipFrames = 180;
+        static readonly PetGesture[] HotPreloadClips = { PetGesture.Walk, PetGesture.Run, PetGesture.Drag, PetGesture.Landing };
+        static readonly PetGesture[] JumpFollowups = { PetGesture.Fall, PetGesture.DangleSit, PetGesture.EdgeGrab };
+        static readonly PetGesture[] EdgeGrabFollowups = { PetGesture.Climb, PetGesture.Vault, PetGesture.DangleSit, PetGesture.Fall };
+        static readonly PetGesture[] ClimbFollowups = { PetGesture.Vault, PetGesture.DangleSit, PetGesture.Fall };
+        static readonly PetGesture[] VaultFollowups = { PetGesture.DangleSit, PetGesture.Fall };
+        static readonly PetGesture[] TopHangFollowups = { PetGesture.Fall, PetGesture.Dizzy };
+        static readonly PetGesture[] DragFollowups = { PetGesture.ShakePanic, PetGesture.Fall, PetGesture.EdgeGrab, PetGesture.Dizzy };
+        static readonly PetGesture[] FallFollowups = { PetGesture.Dizzy, PetGesture.EdgeGrab };
+        static readonly PetGesture[] DangleSitFollowups = { PetGesture.Fall };
         string outfit;
+        SkinPack activeSkin;
         PetGesture gesture;
         PetWalk walk;
         string action = "idle";
@@ -115,10 +135,7 @@ namespace Xiaosiyou {
             if (PetGesture.BuiltIn != null) {
                 foreach (var entry in PetGesture.BuiltIn) timings[entry.Name] = entry.Delays;
             }
-            string setting = Path.Combine(dataDirectory, "outfit.txt");
-            string saved = File.Exists(setting) ? File.ReadAllText(setting).Trim() : "original";
-            var outfits = new Dictionary<string, string> { { "original", "原装" }, { "white", "白花礼裙" }, { "navy", "海军蓝学院装" }, { "star", "星夜紫短斗篷" } };
-            Wear(outfits.ContainsKey(saved) ? saved : "original");
+            InitSkins(dataDirectory);
 
             gazeBreathTransform.Children.Add(gazeBreathScale);
             gazeBreathTransform.Children.Add(gazeBreathRotate);
@@ -133,19 +150,14 @@ namespace Xiaosiyou {
                 if (e.Key == Key.Enter) { ShowChat(); e.Handled = true; }
             };
             sprite.ToolTip = DefaultToolTip;
-            chat = new ChatDesk(local, delegate(string signal){
-                if (signal == "running") {
-                    if (++waiting == 1 && !dragging && action != "落地") Play("running");
-                }
-                else if (signal == "finished") { if (waiting > 0) waiting--; }
-                else if (waiting == 0 && (action == "running" || dragging || action == "落地")) afterThinking = signal;
-                else if (waiting == 0) Play(signal);
-            });
+            chat = new ChatDesk(local, OnChatSignal);
             InitInbox();
             chat.BackgroundReplyReady += delegate(Conversation conv, string preview) {
                 if (TryDeferReply(conv)) return;
                 Notify(Cue.Reply);
-                bubble.Say("回完啦：" + preview, 5500, delegate {
+                string cid = CharacterCatalog.NormalizeId(conv != null ? conv.CharacterId : null);
+                string prefix = "[" + CharacterCatalog.Name(cid) + "] 回完啦：";
+                bubble.Say(prefix + preview, 5500, delegate {
                     ShowChat();
                     chat.OpenConversation(conv);
                 });
@@ -183,6 +195,7 @@ namespace Xiaosiyou {
                 } catch (Exception) { }
                 timer.Stop();
                 CompositionTarget.Rendering -= MoveFrame;
+                ResetClipCache();
                 AssistantDesk.Shutdown();
                 chat.ShutdownClose();
                 focus.Close();
@@ -208,8 +221,9 @@ namespace Xiaosiyou {
             foreach(var entry in PetGesture.All.Where(g=>!g.IsExpression)){
                 var item=Theme.MenuEntry(entry.Title);
                 if (entry == PetGesture.Prop) {
-                    actions.SubmenuOpened += delegate { item.Header = entry.Title; };
-                    item.Click += delegate { TriggerPropFromUser(); };
+                    UpdatePropMenuItem(item);
+                    actions.SubmenuOpened += delegate { UpdatePropMenuItem(item); };
+                    item.Click += delegate { TriggerPropFromMenu(); };
                 } else {
                     item.Click += delegate { Play(entry.Name); };
                 }
@@ -221,23 +235,14 @@ namespace Xiaosiyou {
             actions.Items.Add(new Separator());
             var randomPlay = Theme.MenuEntry("随机来一个");
             randomPlay.Click += delegate {
-                var pool = PetGesture.All.Select(g => g.Name).Concat(new[] { "jumping", "run" }).ToArray();
+                var pool = PetGesture.All
+                    .Where(g => g != PetGesture.Prop || activeSkin == null || !activeSkin.IsRole || activeSkin.Has(PetGesture.Prop))
+                    .Select(g => g.Name).Concat(new[] { "jumping", "run" }).ToArray();
                 Play(pool[random.Next(pool.Length)]);
             };
             actions.Items.Add(randomPlay);
-            var wardrobe=Theme.MenuEntry("换装","shirt");menu.Items.Add(wardrobe);
-            foreach(var pair in outfits){
-                string key=pair.Key;var item=Theme.MenuEntry(pair.Value);item.IsCheckable=true;item.IsChecked=outfit==key;wardrobe.Items.Add(item);
-                item.Click+=delegate{
-                    InterruptSurface();
-                    StopInteractionTimers();
-                    if (action != "idle" && waiting == 0) Play("idle");
-                    Wear(key);
-                    File.WriteAllText(setting,key);
-                    foreach(MenuItem choice in wardrobe.Items) choice.IsChecked=choice==item;
-                    Display();
-                };
-            }
+            AddCustomMenu(menu);
+            AddSkinMenu(menu);
             focus.AddMenu(menu);
             life.AddMenu(menu, this);
             InitSurfaces(menu);
@@ -400,7 +405,7 @@ namespace Xiaosiyou {
 
             tray = new System.Windows.Forms.NotifyIcon {
                 Icon = ico,
-                Text = "小丝侑 · 桌宠",
+                Text = FormatTrayTitle(),
                 ContextMenu = trayMenu,
                 Visible = true
             };
@@ -494,19 +499,138 @@ namespace Xiaosiyou {
             local.SaveUi();
         }
 
-        void Wear(string key){
-            var previews = LoadSheet(key+"-preview.png");
-            var costume = LoadSheet(key+".png");
-            outfit = key;
-            outfitGeneration++;
-            clips.Clear();
-            var thumbs = new Dictionary<string, ImageSource>();
-            foreach (var g in PetGesture.All) thumbs[g.Name] = Cell(previews, g.PreviewFrame);
-            thumbs["jumping"] = Cell(previews, PetGesture.Jump.PreviewFrame);
-            thumbs["run"] = Cell(previews, PetGesture.Run.PreviewFrame);
+        void Wear(string key) {
+            ApplySkin(key, null);
+        }
 
+        // 按会话所属角色分别统计思考中数量，后台角色不驱动当前桌宠动作也不代演表情。
+        void OnChatSignal(Conversation conv, string signal) {
+            if (String.IsNullOrEmpty(signal)) return;
+            string cid = CharacterCatalog.NormalizeId(conv != null ? conv.CharacterId : null);
+            bool isCurrent = String.Equals(cid, CharacterCatalog.ActiveId, StringComparison.OrdinalIgnoreCase);
+
+            if (signal == "running") {
+                int next = WaitingCountFor(cid) + 1;
+                waitingByCharacter[cid] = next;
+                if (isCurrent) {
+                    waiting = next;
+                    if (waiting == 1 && !dragging && action != "落地") Play("running");
+                }
+                return;
+            }
+            if (signal == "finished") {
+                int prev = WaitingCountFor(cid);
+                int next = prev > 0 ? prev - 1 : 0;
+                if (next > 0) waitingByCharacter[cid] = next;
+                else waitingByCharacter.Remove(cid);
+                if (isCurrent) waiting = next;
+                return;
+            }
+            if (!isCurrent) return;
+            if (waiting == 0 && (action == "running" || dragging || action == "落地")) afterThinking = signal;
+            else if (waiting == 0) Play(signal);
+        }
+
+        int WaitingCountFor(string characterId) {
+            int count;
+            return waitingByCharacter.TryGetValue(CharacterCatalog.NormalizeId(characterId), out count) ? count : 0;
+        }
+
+        string FormatTrayTitle() {
+            string title = CharacterCatalog.Name(CharacterCatalog.ActiveId) + " · 桌宠";
+            return title.Length > 63 ? title.Substring(0, 63) : title;
+        }
+
+        // 新版角色按主包 PropName 刷新专属道具菜单项，当前装无道具图则隐藏；非角色包沿用原逻辑。
+        void UpdatePropMenuItem(MenuItem item) {
+            if (item == null) return;
+            if (activeSkin == null || !activeSkin.IsRole) {
+                item.Header = PetGesture.Prop.Title;
+                item.Visibility = Visibility.Visible;
+                return;
+            }
+            if (!activeSkin.Has(PetGesture.Prop)) {
+                item.Visibility = Visibility.Collapsed;
+                return;
+            }
+            SkinPack main = CharacterCatalog.Main(activeSkin.CharacterId);
+            item.Header = main != null
+                ? (!String.IsNullOrWhiteSpace(main.PropName) ? main.PropName.Trim() : PetGesture.Prop.Name)
+                : PetGesture.Prop.Title;
+            item.Visibility = Visibility.Visible;
+        }
+
+        // 菜单触发专属道具：新版角色优先读取主包 PropReply 且无图不触发，非角色包保持原样。
+        void TriggerPropFromMenu() {
+            if (activeSkin == null || !activeSkin.IsRole) {
+                TriggerPropFromUser();
+                return;
+            }
+            if (!activeSkin.Has(PetGesture.Prop)) return;
+            SkinPack main = CharacterCatalog.Main(activeSkin.CharacterId);
+            if (main == null) {
+                TriggerPropFromUser();
+                return;
+            }
+            if (dragging || waiting > 0) return;
+            StopHeadpatLoop();
+            Play(PetGesture.Prop.Name);
+            string customReply = !String.IsNullOrWhiteSpace(main.PropReply) ? main.PropReply.Trim() : null;
+            if (!String.IsNullOrEmpty(customReply)) {
+                if (life != null) life.Interact("专属道具");
+                if (!quietMode) bubble.Say(customReply, 2700);
+                return;
+            }
+            TriggerInteractionFeedback("专属道具", null, 2700);
+        }
+
+        void UpdateCharacterChrome() {
+            string title = CharacterCatalog.Name(CharacterCatalog.ActiveId) + " · 桌宠";
+            Title = title;
+            if (tray != null) tray.Text = title.Length > 63 ? title.Substring(0, 63) : title;
+        }
+
+        // 应用内置基底、旧版皮肤或新角色/服装包，同步目录、独立养成态与头像且不改动只读宿主引用。
+        void ApplySkin(string baseKey, SkinPack pack) {
+            string key = !String.IsNullOrEmpty(baseKey) ? baseKey : (pack != null ? pack.BaseOutfit : "original");
+            if (String.IsNullOrEmpty(key) || !SkinPack.BaseNames.ContainsKey(key)) key = "original";
+            BitmapSource costume;
+            BitmapSource avatar = null;
+            var thumbs = new Dictionary<string, ImageSource>();
+            if (pack != null && pack.Idle != null) {
+                costume = pack.Idle;
+                avatar = pack.Avatar;
+                foreach (var g in PetGesture.All) thumbs[g.Name] = pack.Idle;
+                thumbs["jumping"] = pack.Idle;
+                thumbs["run"] = pack.Idle;
+            } else {
+                var previews = LoadSheet(key + "-preview.png");
+                costume = LoadSheet(key + ".png");
+                foreach (var g in PetGesture.All) thumbs[g.Name] = Cell(previews, g.PreviewFrame);
+                thumbs["jumping"] = Cell(previews, PetGesture.Jump.PreviewFrame);
+                thumbs["run"] = Cell(previews, PetGesture.Run.PreviewFrame);
+            }
+
+            string prevCharacterId = CharacterCatalog.ActiveId;
+            outfit = key;
+            activeSkin = pack;
+            if (pack == null) {
+                lastBuiltInOutfit = key;
+                CharacterCatalog.SetBuiltInSheet(key, costume);
+            }
+            ResetCustom();
+            ResetClipCache();
+            ResetSurfacePoseState();
+            CharacterCatalog.Select(pack);
+            string nextCharacterId = CharacterCatalog.ActiveId;
+            if (life != null) life.SwitchCharacter(nextCharacterId);
+            if (!String.Equals(prevCharacterId, nextCharacterId, StringComparison.OrdinalIgnoreCase)) {
+                afterThinking = null;
+                waiting = WaitingCountFor(nextCharacterId);
+            }
             Theme.SetGestureThumbnails(thumbs);
-            Theme.ApplyOutfit(key, costume);
+            Theme.ApplyOutfit(key, costume, avatar);
+            UpdateCharacterChrome();
             PreloadHotMotionClips();
         }
         static BitmapImage LoadSheet(string name){
@@ -522,53 +646,162 @@ namespace Xiaosiyou {
             return cell;
         }
 
+        static BitmapSource[] SliceSheet(BitmapSource sheet, int count) {
+            var frames = new BitmapSource[count];
+            for (int i = 0; i < count; i++) frames[i] = Cell(sheet, i);
+            return frames;
+        }
+
         static bool IsHotClip(PetGesture clip) {
             return clip == PetGesture.Breath || clip == PetGesture.Gaze ||
                 clip == PetGesture.Walk || clip == PetGesture.Run ||
                 clip == PetGesture.Drag || clip == PetGesture.Landing;
         }
 
-        static BitmapSource[] DecodeClipFrames(string outfitKey, PetGesture clip) {
-            int start = clip.Frames[0];
-            var sheet = LoadSheet(outfitKey + "-" + start + ".png");
-            int turns = clip == PetGesture.Walk || clip == PetGesture.Run ? 4 : 0;
-            return Enumerable.Range(0, clip.Frames.Length + turns).Select(slot => Cell(sheet, slot)).ToArray();
+        // 按 SkinPack 优先加载外部单帧静态或 8 列图集，返回 null 时回退基底内嵌资源。
+        static BitmapSource[] DecodeClipFrames(string outfitKey, SkinPack pack, PetGesture clip) {
+            int count = SkinPack.FrameCount(clip);
+            BitmapSource sheet = pack != null ? pack.LoadSheet(clip) : null;
+            if (sheet != null) {
+                if (sheet.PixelWidth == 192 && sheet.PixelHeight == 208) {
+                    var repeated = new BitmapSource[count];
+                    for (int i = 0; i < count; i++) repeated[i] = sheet;
+                    return repeated;
+                }
+                return SliceSheet(sheet, count);
+            }
+            var baseSheet = LoadSheet(outfitKey + "-" + clip.Frames[0] + ".png");
+            return SliceSheet(baseSheet, count);
+        }
+
+        // 切装或退出时递增代数并清空缓存与待解码队列，防止旧服装结果回填污染。
+        void ResetClipCache() {
+            outfitGeneration++;
+            clips.Clear();
+            warmClipLru.Clear();
+            warmClipNodes.Clear();
+            warmClipFrames = 0;
+            lastMotionClip = null;
+            preloadQueue.Clear();
+            preloadPending.Clear();
         }
 
         // 后台预解码走跑与拖拽落地等高频冻结图集，避免同向走跑切换时同步卡顿。
         void PreloadHotMotionClips() {
-            string currentOutfit = outfit;
-            int generation = outfitGeneration;
-            var targets = new[] { PetGesture.Walk, PetGesture.Run, PetGesture.Drag, PetGesture.Landing };
-            var pending = targets.Where(c => !clips.ContainsKey(c)).ToArray();
-            if (pending.Length == 0) return;
-            ThreadPool.QueueUserWorkItem(delegate {
-                foreach (var clip in pending) {
-                    if (generation != outfitGeneration) return;
-                    try {
-                        var decoded = DecodeClipFrames(currentOutfit, clip);
-                        var targetClip = clip;
-                        Dispatcher.BeginInvoke(new Action(delegate {
-                            if (generation == outfitGeneration && !clips.ContainsKey(targetClip)) {
-                                clips.Add(targetClip, decoded);
-                            }
-                        }));
-                    } catch (Exception) { }
+            EnqueuePreload(HotPreloadClips);
+        }
+
+        // 按动作连续路径后台预热后续片段，减少起跳、抓边攀爬翻窗与拖拽下落切换卡顿。
+        void PreloadFollowupClips(PetGesture clip) {
+            if (clip == PetGesture.Jump) EnqueuePreload(JumpFollowups);
+            else if (clip == PetGesture.EdgeGrab) EnqueuePreload(EdgeGrabFollowups);
+            else if (clip == PetGesture.Climb) EnqueuePreload(ClimbFollowups);
+            else if (clip == PetGesture.Vault) EnqueuePreload(VaultFollowups);
+            else if (clip == PetGesture.TopHang || clip == PetGesture.ShakePanic) EnqueuePreload(TopHangFollowups);
+            else if (clip == PetGesture.Drag) EnqueuePreload(DragFollowups);
+            else if (clip == PetGesture.Fall) EnqueuePreload(FallFollowups);
+            else if (clip == PetGesture.DangleSit) EnqueuePreload(DangleSitFollowups);
+        }
+
+        void EnqueuePreload(PetGesture[] targets) {
+            if (targets == null || targets.Length == 0 || String.IsNullOrEmpty(outfit)) return;
+            for (int i = 0; i < targets.Length; i++) {
+                PetGesture clip = targets[i];
+                if (clip == null || clips.ContainsKey(clip)) continue;
+                if (preloadPending.Add(clip)) {
+                    preloadQueue.Enqueue(clip);
                 }
-            });
+            }
+            PumpPreload();
+        }
+
+        // UI 线程串行派发单次后台解码，后台不触碰任何 UI 字段，始终最多一个 worker。
+        void PumpPreload() {
+            if (preloadRunning || preloadQueue.Count == 0 || String.IsNullOrEmpty(outfit) ||
+                Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+            while (preloadQueue.Count > 0) {
+                PetGesture clip = preloadQueue.Dequeue();
+                if (clips.ContainsKey(clip)) {
+                    preloadPending.Remove(clip);
+                    continue;
+                }
+                preloadRunning = true;
+                int generation = outfitGeneration;
+                string targetOutfit = outfit;
+                SkinPack targetSkin = activeSkin;
+                PetGesture targetClip = clip;
+                Dispatcher ui = Dispatcher;
+                ThreadPool.QueueUserWorkItem(delegate {
+                    BitmapSource[] decoded = null;
+                    try {
+                        decoded = DecodeClipFrames(targetOutfit, targetSkin, targetClip);
+                    } catch (Exception) { }
+                    if (!ui.HasShutdownStarted && !ui.HasShutdownFinished) {
+                        ui.BeginInvoke(new Action(delegate { CompletePreload(generation, targetClip, decoded); }));
+                    }
+                });
+                return;
+            }
+        }
+
+        void CompletePreload(int generation, PetGesture clip, BitmapSource[] frames) {
+            preloadRunning = false;
+            if (generation == outfitGeneration) {
+                preloadPending.Remove(clip);
+                if (frames != null && !clips.ContainsKey(clip)) {
+                    StoreClip(clip, frames);
+                }
+            }
+            PumpPreload();
+        }
+
+        void TouchWarmClip(PetGesture clip) {
+            LinkedListNode<PetGesture> node;
+            if (warmClipNodes.TryGetValue(clip, out node) && node != warmClipLru.Last) {
+                warmClipLru.Remove(node);
+                warmClipLru.AddLast(node);
+            }
+        }
+
+        // 核心热集常驻，非热点动作按组数与总帧数双上限做 LRU 淘汰。
+        void StoreClip(PetGesture clip, BitmapSource[] frames) {
+            if (clips.ContainsKey(clip)) return;
+            clips.Add(clip, frames);
+            if (IsHotClip(clip)) return;
+            warmClipNodes[clip] = warmClipLru.AddLast(clip);
+            warmClipFrames += frames.Length;
+            TrimWarmClips(clip);
+        }
+
+        void TrimWarmClips(PetGesture preserve) {
+            var node = warmClipLru.First;
+            while (node != null && (warmClipLru.Count > MaxWarmClips || warmClipFrames > MaxWarmClipFrames)) {
+                var next = node.Next;
+                PetGesture victim = node.Value;
+                if (victim != preserve && victim != lastMotionClip) {
+                    warmClipLru.Remove(node);
+                    warmClipNodes.Remove(victim);
+                    BitmapSource[] removed;
+                    if (clips.TryGetValue(victim, out removed)) {
+                        warmClipFrames -= removed.Length;
+                        clips.Remove(victim);
+                    }
+                }
+                node = next;
+            }
         }
 
         BitmapSource MotionFrame(PetGesture clip, int index) {
+            bool switched = clip != lastMotionClip;
+            if (switched) lastMotionClip = clip;
             BitmapSource[] frames;
             if (!clips.TryGetValue(clip, out frames)) {
-                // 保留高频呼吸、注视、走跑与拖拽落地图集，其余低频表情只缓存最近一组。
-                if (!IsHotClip(clip)) {
-                    foreach (var key in clips.Keys.ToArray())
-                        if (!IsHotClip(key)) clips.Remove(key);
-                }
-                frames = DecodeClipFrames(outfit, clip);
-                clips.Add(clip, frames);
+                frames = DecodeClipFrames(outfit, activeSkin, clip);
+                StoreClip(clip, frames);
+            } else if (switched && !IsHotClip(clip)) {
+                TouchWarmClip(clip);
             }
+            if (switched) PreloadFollowupClips(clip);
             return frames[index];
         }
 
@@ -592,6 +825,7 @@ namespace Xiaosiyou {
         static readonly ScaleTransform Mirror = new ScaleTransform(-1, 1);
         void Display() {
             if (dragging) return;
+            if (DisplayCustom()) return;
             if (gesture != null || action == "jumping" || action == "running") {
                 sprite.RenderTransformOrigin = new Point(0.5, 0.5);
                 int index = frame;

@@ -1,8 +1,9 @@
-﻿# 桌宠动作实机验收入口：在指定输出目录内建唯一隔离临时子目录，加载本地已编译 EXE 执行资源核验与 WPF 实时同向走转跑停步采样。
+# 桌宠动作实机验收入口：在指定输出目录内建唯一隔离临时子目录，加载本地已编译 EXE 执行资源核验与 WPF 实时同向走转跑停步采样。
 param(
     [string]$ExePath = '',
     [string]$OutDir = '',
     [string]$CompareWith = '',
+    [string]$CharacterSdkDir = '',
     [string[]]$Outfits = @('original', 'white', 'navy', 'star')
 )
 
@@ -13,7 +14,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $ExePath = Join-Path $repoRoot 'Xiaosiyou.exe'
 }
-$ExePath = [System.IO.Path]::GetFullPath($ExePath)
+$ExePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExePath)
 if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
     throw "Target executable not found: $ExePath"
 }
@@ -22,7 +23,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $OutDir = Join-Path $PSScriptRoot ('motion-evidence\' + $stamp)
 }
-$OutDir = [System.IO.Path]::GetFullPath($OutDir)
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 # 临时目录一律建在 -OutDir 下，命名唯一，退出时只清理自己创建的子目录。
@@ -60,7 +61,7 @@ function Seed-IsolatedData([string]$dir, [string]$today) {
 
 $compareFull = ''
 if (-not [string]::IsNullOrWhiteSpace($CompareWith)) {
-    $compareFull = [System.IO.Path]::GetFullPath($CompareWith)
+    $compareFull = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($CompareWith)
 }
 
 $runnerExit = 1
@@ -111,7 +112,8 @@ try {
         $outfitList = 'original,white,navy,star'
     }
 
-    & $runnerExe $copiedExe $OutDir $outfitList $ExePath $compareFull
+    $sdkFull = if ([string]::IsNullOrWhiteSpace($CharacterSdkDir)) { '' } else { (Resolve-Path -LiteralPath $CharacterSdkDir).Path }
+    & $runnerExe $copiedExe $OutDir $outfitList $ExePath $compareFull $sdkFull
     $runnerExit = $LASTEXITCODE
 } finally {
     # 只删除本次自己创建的唯一临时子目录，保留 -OutDir 内其他文件与目录。

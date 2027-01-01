@@ -1,4 +1,4 @@
-// 管理第四五阶段桌面生活节律、四套共享轻养成状态、好感四级解锁与离线不扣持久化。
+// 管理桌面生活节律、全局专注与开关、按角色独立轻养成、好感四级解锁与离线不扣持久化。
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -34,7 +34,7 @@ namespace Xiaosiyou {
         }
     }
 
-    sealed class PetLife {
+    sealed partial class PetLife {
         internal sealed class MilestoneInfo {
             public readonly int Minutes;
             public readonly string Title;
@@ -82,6 +82,7 @@ namespace Xiaosiyou {
         public PetLife(LocalChat store) {
             this.store = store;
             state = LoadState();
+            InitDefaultCharacterState();
             lastUserInteractionUtc = DateTime.UtcNow;
             NormalizeAndRollover(DateTime.Now, true);
         }
@@ -89,20 +90,14 @@ namespace Xiaosiyou {
         public bool GravityEnabled { get { return state.GravityEnabled; } }
         public bool LinkEnabled { get { return state.LinkEnabled; } }
         public string ActivityMode { get { return state.ActivityMode; } }
-        public int Mood { get { return state.Mood; } }
-        public int Energy { get { return state.Energy; } }
-        public int Affection { get { return state.Affection; } }
+        public int Mood { get { return activeState.Mood; } }
+        public int Energy { get { return activeState.Energy; } }
+        public int Affection { get { return activeState.Affection; } }
         public int TotalFocusMinutes { get { return state.TotalFocusMinutes; } }
-        public string FirstMetDate { get { return state.FirstMetDate; } }
+        public string FirstMetDate { get { return activeState.FirstMetDate; } }
 
         public int BondLevel {
-            get {
-                int a = state.Affection;
-                if (a >= BondThresholds[3]) return 4;
-                if (a >= BondThresholds[2]) return 3;
-                if (a >= BondThresholds[1]) return 2;
-                return 1;
-            }
+            get { return ComputeBondLevel(activeState.Affection); }
         }
 
         public string BondTitle {
@@ -123,7 +118,7 @@ namespace Xiaosiyou {
         public int DaysMet {
             get {
                 DateTime first;
-                if (!TryParseIsoDate(state.FirstMetDate, out first)) return 1;
+                if (!TryParseIsoDate(activeState.FirstMetDate, out first)) return 1;
                 int days = (int)(DateTime.Today - first.Date).TotalDays + 1;
                 return days < 1 ? 1 : days;
             }
@@ -134,21 +129,11 @@ namespace Xiaosiyou {
         }
 
         public string MoodWord {
-            get {
-                if (state.Mood >= 82) return "明朗愉快";
-                if (state.Mood >= 62) return "轻松平和";
-                if (state.Mood >= 40) return "有点安静";
-                return "略显倦意";
-            }
+            get { return MoodWordOf(activeState.Mood); }
         }
 
         public string EnergyWord {
-            get {
-                if (state.Energy >= 78) return "精力充沛";
-                if (state.Energy >= 50) return "状态平稳";
-                if (state.Energy >= 28) return "微微犯困";
-                return "想眯一会";
-            }
+            get { return EnergyWordOf(activeState.Energy); }
         }
 
         public string CurrentRhythmDescription() {
@@ -159,11 +144,9 @@ namespace Xiaosiyou {
             return "自动 · 工作轻量收敛";
         }
 
-        // 提供给聊天层的四项纯文字状态（服装、心情、精力、关系）；关闭联动时返回 null。
+        // 提供给聊天层的四项纯文字状态（装扮、心情、精力、关系）；关闭联动时返回 null。
         public string ChatState(string outfit) {
-            if (!state.LinkEnabled) return null;
-            return String.Format("装扮：{0}；心情：{1}；精力：{2}；关系：{3}",
-                OutfitLabel(outfit), MoodWord, EnergyWord, BondTitle);
+            return ChatStateFor(activeCharacterId, outfit);
         }
 
         public void SetActivityMode(string mode) {
@@ -234,7 +217,7 @@ namespace Xiaosiyou {
         }
 
         public void Flush() {
-            if (dirty) SaveNow();
+            FlushAll();
         }
 
         // 返回下一次自主待机动作前的间隔（毫秒）。
@@ -259,9 +242,9 @@ namespace Xiaosiyou {
             }
 
             double factor = 1.0;
-            if (state.Energy < 30) factor *= 1.35;
-            else if (state.Energy >= 70 && state.Mood >= 75) factor *= 0.88;
-            if (state.Mood < 40) factor *= 1.15;
+            if (activeState.Energy < 30) factor *= 1.35;
+            else if (activeState.Energy >= 70 && activeState.Mood >= 75) factor *= 0.88;
+            if (activeState.Mood < 40) factor *= 1.15;
 
             int low = Math.Max(8000, (int)Math.Round(minMs * factor));
             int high = Math.Max(low + 2000, Math.Min(90000, (int)Math.Round(maxMs * factor)));
@@ -270,7 +253,7 @@ namespace Xiaosiyou {
 
         // 判断当前是否允许整屏跑动/上窗探索；手动活泼档仅受低精力限制，自动夜间与普通工作时收敛。
         public bool CanExplore(bool resting) {
-            if (state.Energy < 22) return false;
+            if (activeState.Energy < 22) return false;
             if (state.ActivityMode == "quiet") return false;
             if (state.ActivityMode == "lively") return true;
             if (resting) return true;
@@ -294,7 +277,7 @@ namespace Xiaosiyou {
             int peekWeight = ComputePeekWeight(resting, quiet, bond);
             if (peekWeight > 0) AddChoice(names, weights, "靠近探头", peekWeight);
 
-            if (state.Energy < 26) {
+            if (activeState.Energy < 26) {
                 AddChoice(names, weights, "睡觉", 34);
                 AddChoice(names, weights, "打哈欠", 32);
                 AddChoice(names, weights, "坐下", 22);
@@ -309,7 +292,7 @@ namespace Xiaosiyou {
                 if (explore) {
                     AddChoice(names, weights, "慢走", 18);
                     AddChoice(names, weights, "jumping", 12 + bond * 2);
-                    if (state.Energy >= 48) AddChoice(names, weights, "小跑", 10);
+                    if (activeState.Energy >= 48) AddChoice(names, weights, "小跑", 10);
                 }
                 if (bond >= 2) {
                     AddChoice(names, weights, "鞠躬", 4 + bond * 2);
@@ -327,8 +310,8 @@ namespace Xiaosiyou {
                 }
             } else if (explore) {
                 AddChoice(names, weights, "慢走", 26);
-                AddChoice(names, weights, "小跑", state.Energy >= 50 ? 16 : 4);
-                AddChoice(names, weights, "jumping", state.Energy >= 45 ? 14 : 4);
+                AddChoice(names, weights, "小跑", activeState.Energy >= 50 ? 16 : 4);
+                AddChoice(names, weights, "jumping", activeState.Energy >= 45 ? 14 : 4);
                 AddChoice(names, weights, "专属道具", 12 + bond * 2);
                 AddChoice(names, weights, "吃糕点", 12 + bond * 2);
                 AddChoice(names, weights, "开心", 10 + bond * 3);
@@ -347,7 +330,7 @@ namespace Xiaosiyou {
                 AddChoice(names, weights, "伸懒腰", 12);
                 AddChoice(names, weights, "吃糕点", 10 + bond * 2);
                 AddChoice(names, weights, "专属道具", 10 + bond * 2);
-                AddChoice(names, weights, "打哈欠", state.Energy < 65 ? 9 : 4);
+                AddChoice(names, weights, "打哈欠", activeState.Energy < 65 ? 9 : 4);
                 if (bond >= 2) {
                     AddChoice(names, weights, "开心", 6 + bond * 2);
                     AddChoice(names, weights, "害羞", 4 + bond);
@@ -386,13 +369,13 @@ namespace Xiaosiyou {
             }
 
             int bond = BondLevel;
-            if (bond < 2 || state.ActivityMode == "quiet" || state.Energy < 30) return null;
+            if (bond < 2 || state.ActivityMode == "quiet" || activeState.Energy < 30) return null;
             bool night = CompanionCare.Night(DateTime.Now);
             if (night && !resting && state.ActivityMode != "lively") return null;
 
             Random r = rng ?? fallbackRandom;
             bool explore = CanExplore(resting);
-            bool canPeekInvite = (DateTime.UtcNow - lastPeekUtc).TotalMinutes >= 3.0 && state.Mood >= 45;
+            bool canPeekInvite = (DateTime.UtcNow - lastPeekUtc).TotalMinutes >= 3.0 && activeState.Mood >= 45;
             string next = null;
 
             if (key == "吃糕点" || key == "投喂") {
@@ -432,73 +415,30 @@ namespace Xiaosiyou {
             return next;
         }
 
-        // 记录一次用户互动并返回对应台词；短窗内重复调用只计一次，避免单次互动重复记账。
+        // 记录当前角色的一次用户互动并返回对应台词；短窗内重复调用只计一次，避免单次互动重复记账。
         public string Interact(string actionName) {
-            string kind = NormalizeInteraction(actionName);
-            if (kind == null) return null;
-
-            DateTime nowUtc = DateTime.UtcNow;
-            DateTime nowLocal = DateTime.Now;
-            NormalizeAndRollover(nowLocal, false);
-            lastUserInteractionUtc = nowUtc;
-            lastFollowUpAction = null;
-
-            int cooldownSec = kind == "聊天" ? 15 : 4;
-            DateTime prevUtc;
-            if (lastInteractAt.TryGetValue(kind, out prevUtc) && (nowUtc - prevUtc).TotalSeconds < cooldownSec) {
-                return null;
-            }
-            lastInteractAt[kind] = nowUtc;
-
-            int moodDelta = 0;
-            int energyDelta = 0;
-            int affectionDelta = 0;
-            switch (kind) {
-                case "连续摸头": moodDelta = 4; affectionDelta = 2; break;
-                case "拨呆毛": moodDelta = 1; energyDelta = -1; affectionDelta = 1; break;
-                case "戳脸": moodDelta = 3; affectionDelta = 2; break;
-                case "投喂": moodDelta = 5; energyDelta = 8; affectionDelta = 2; break;
-                case "专属道具": moodDelta = 3; energyDelta = -1; affectionDelta = 2; break;
-                case "拖动": moodDelta = 1; energyDelta = -1; affectionDelta = 1; break;
-                case "聊天": moodDelta = 2; affectionDelta = 2; break;
-            }
-
-            int beforeLevel = BondLevel;
-            ApplyMood(moodDelta);
-            ApplyEnergy(energyDelta);
-            ApplyCasualAffection(affectionDelta);
-            SaveNow();
-
-            int afterLevel = BondLevel;
-            string levelNotice = afterLevel > beforeLevel ? BuildBondUpLine(afterLevel) : null;
-
-            // 聊天期间不打断对话弹日常气泡，仅在亲密升级时轻声提示。
-            if (kind == "聊天") return levelNotice;
-
-            string line = PickInteractionLine(kind, afterLevel, fallbackRandom);
-            if (String.IsNullOrEmpty(levelNotice)) return line;
-            return String.IsNullOrEmpty(line) ? levelNotice : line + " " + levelNotice;
+            return InteractFor(activeCharacterId, actionName);
         }
 
-        // 每分钟由主定时驱动：更新在线精力与心情，跨日只温和恢复、绝不离线扣分。
+        // 每分钟由主定时驱动：更新当前角色在线精力与心情，跨日只温和恢复、绝不离线扣分。
         public void Tick(string actionName, bool resting) {
             NormalizeAndRollover(DateTime.Now, false);
             tickCount++;
 
-            int prevMood = state.Mood;
-            int prevEnergy = state.Energy;
+            int prevMood = activeState.Mood;
+            int prevEnergy = activeState.Energy;
 
             if (actionName == "睡觉") {
                 ApplyEnergy(4);
-                if (state.Mood < 75) ApplyMood(1);
+                if (activeState.Mood < 75) ApplyMood(1);
             } else if (resting) {
                 ApplyEnergy(3);
-                if (state.Mood < 82) ApplyMood(1);
+                if (activeState.Mood < 82) ApplyMood(1);
             } else if (actionName == "坐下") {
                 ApplyEnergy(2);
             } else if (actionName == "小跑" || actionName == "jumping") {
                 ApplyEnergy(-2, 18);
-                if (state.Mood < 84) ApplyMood(1);
+                if (activeState.Mood < 84) ApplyMood(1);
             } else if (actionName == "慢走") {
                 ApplyEnergy(-1, 20);
             } else {
@@ -506,20 +446,18 @@ namespace Xiaosiyou {
                 if (tickCount % (night ? 2 : 3) == 0) {
                     ApplyEnergy(-1, night ? 20 : 25);
                 }
-                if (tickCount % 6 == 0 && state.Mood > 72) {
+                if (tickCount % 6 == 0 && activeState.Mood > 72) {
                     ApplyMood(-1);
                 }
             }
 
-            if (state.Mood != prevMood || state.Energy != prevEnergy) {
-                dirty = true;
+            if (activeState.Mood != prevMood || activeState.Energy != prevEnergy) {
+                MarkCharacterDirty(activeCharacterId);
             }
-            if (dirty) {
-                SaveNow();
-            }
+            FlushAll();
         }
 
-        // 专注真正完成时由 FocusController 回调；每累计 5 分钟加 1 好感（余数跨轮重启保留，独立于历史导入），并判定专注里程碑。
+        // 专注真正完成时由 FocusController 回调；全局累计专注时长、余数与里程碑，好感与状态归属当前角色。
         public string OnFocusCompleted(int minutes) {
             if (minutes <= 0) return null;
             DateTime now = DateTime.Now;
@@ -535,7 +473,7 @@ namespace Xiaosiyou {
             int moodGain = Math.Min(16, affectionGain * 2 + (minutes >= 15 ? 2 : 0));
             int energyCost = Math.Min(12, minutes / 6);
 
-            state.Affection += affectionGain;
+            activeState.Affection += affectionGain;
             ApplyMood(moodGain);
             ApplyEnergy(-energyCost, 25);
 
@@ -545,13 +483,16 @@ namespace Xiaosiyou {
                 var m = FocusMilestones[i];
                 if (state.TotalFocusMinutes >= m.Minutes && !state.Milestones.Contains(m.Minutes)) {
                     state.Milestones.Add(m.Minutes);
-                    state.Affection += 5;
+                    activeState.Affection += 5;
                     ApplyMood(6);
                     unlocked.Add(m.ShortLabel + "「" + m.Title + "」");
                 }
             }
 
             SaveNow();
+            if (!IsDefaultCharacter(activeCharacterId)) {
+                SaveCharacter(activeCharacterId, activeState);
+            }
 
             int afterLevel = BondLevel;
             var parts = new List<string>();
@@ -559,7 +500,7 @@ namespace Xiaosiyou {
                 parts.Add("达成专注里程碑 " + String.Join("、", unlocked.ToArray()) + "！");
             }
             if (afterLevel > beforeLevel) {
-                parts.Add(BuildBondUpLine(afterLevel));
+                parts.Add(BuildBondUpLineFor(activeCharacterId, afterLevel));
             }
             return parts.Count > 0 ? String.Join(" ", parts.ToArray()) : null;
         }
@@ -567,6 +508,9 @@ namespace Xiaosiyou {
         // 供主动靠近探头或里程碑后的可选邀请台词。
         public string InvitationLine(Random rng) {
             Random r = rng ?? fallbackRandom;
+            if (!IsDefaultCharacter(activeCharacterId)) {
+                return NeutralInvitationLine(BondLevel, r);
+            }
             string[] lines;
             switch (BondLevel) {
                 case 4:
@@ -594,7 +538,7 @@ namespace Xiaosiyou {
         }
 
         int ComputePeekWeight(bool resting, bool quiet, int bond) {
-            if (quiet || state.Energy < 32 || state.Mood < 40) return 0;
+            if (quiet || activeState.Energy < 32 || activeState.Mood < 40) return 0;
             double sinceInteractMin = (DateTime.UtcNow - lastUserInteractionUtc).TotalMinutes;
             double sincePeekMin = (DateTime.UtcNow - lastPeekUtc).TotalMinutes;
             if (sincePeekMin < 5.0) return 0;
@@ -609,10 +553,10 @@ namespace Xiaosiyou {
         void AdjustWeightsByMood(List<string> names, List<int> weights) {
             for (int i = 0; i < names.Count; i++) {
                 string n = names[i];
-                if (state.Mood < 45) {
+                if (activeState.Mood < 45) {
                     if (n == "开心" || n == "jumping" || n == "小跑") weights[i] = Math.Max(1, weights[i] / 2);
                     else if (n == "坐下" || n == "打哈欠") weights[i] += 8;
-                } else if (state.Mood >= 80) {
+                } else if (activeState.Mood >= 80) {
                     if (n == "开心" || n == "微笑") weights[i] += 6;
                 }
             }
@@ -655,15 +599,6 @@ namespace Xiaosiyou {
                     return "聊天";
                 default:
                     return null;
-            }
-        }
-
-        static string OutfitLabel(string outfit) {
-            switch (outfit) {
-                case "white": return "白花礼裙";
-                case "navy": return "海军蓝学院装";
-                case "star": return "星夜紫短斗篷";
-                default: return "原装";
             }
         }
 
@@ -712,22 +647,15 @@ namespace Xiaosiyou {
         }
 
         void ApplyMood(int delta) {
-            state.Mood = Clamp(state.Mood + delta, 0, 100);
+            ApplyMoodTo(activeState, delta);
         }
 
         void ApplyEnergy(int delta, int floor = 0) {
-            int next = state.Energy + delta;
-            if (delta < 0 && next < floor) next = Math.Min(state.Energy, floor);
-            state.Energy = Clamp(next, 0, 100);
+            ApplyEnergyTo(activeState, delta, floor);
         }
 
         void ApplyCasualAffection(int delta) {
-            if (delta <= 0) return;
-            int remain = DailyCasualAffectionCap - state.TodayCasualAffection;
-            if (remain <= 0) return;
-            int actual = Math.Min(delta, remain);
-            state.Affection += actual;
-            state.TodayCasualAffection += actual;
+            ApplyCasualAffectionTo(activeState, delta);
         }
 
         static int Clamp(int value, int min, int max) {
@@ -750,43 +678,13 @@ namespace Xiaosiyou {
 
         // 启动与跨日规整：离线天数不扣任何数值，只刷新自然日与柔和恢复精力；首次静默同步已有专注日志。
         void NormalizeAndRollover(DateTime now, bool onStartup) {
-            bool changed = false;
-            string today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-
-            int clampedMood = Clamp(state.Mood, 0, 100);
-            int clampedEnergy = Clamp(state.Energy, 0, 100);
-            if (state.Mood != clampedMood) { state.Mood = clampedMood; changed = true; }
-            if (state.Energy != clampedEnergy) { state.Energy = clampedEnergy; changed = true; }
-            if (state.Affection < 0) { state.Affection = 0; changed = true; }
-            if (state.TotalFocusMinutes < 0) { state.TotalFocusMinutes = 0; changed = true; }
-            if (state.FocusRewardCarryMinutes < 0) { state.FocusRewardCarryMinutes = 0; changed = true; }
-            if (state.Milestones == null) { state.Milestones = new List<int>(); changed = true; }
+            bool globalChanged = false;
+            if (state.TotalFocusMinutes < 0) { state.TotalFocusMinutes = 0; globalChanged = true; }
+            if (state.FocusRewardCarryMinutes < 0) { state.FocusRewardCarryMinutes = 0; globalChanged = true; }
+            if (state.Milestones == null) { state.Milestones = new List<int>(); globalChanged = true; }
 
             string normMode = NormalizeActivityMode(state.ActivityMode);
-            if (state.ActivityMode != normMode) { state.ActivityMode = normMode; changed = true; }
-
-            DateTime parsedFirst;
-            if (!TryParseIsoDate(state.FirstMetDate, out parsedFirst)) {
-                state.FirstMetDate = today;
-                changed = true;
-            }
-
-            if (state.TodayDate != today) {
-                state.TodayDate = today;
-                state.TodayCasualAffection = 0;
-                changed = true;
-            }
-
-            if (state.LastActiveDate != today) {
-                bool hadPreviousDay = !String.IsNullOrWhiteSpace(state.LastActiveDate);
-                state.LastActiveDate = today;
-                if (hadPreviousDay) {
-                    // 跨天或离线归来只回气不扣分。
-                    if (state.Energy < 82) state.Energy = 82;
-                    if (state.Mood < 68) state.Mood = 68;
-                }
-                changed = true;
-            }
+            if (state.ActivityMode != normMode) { state.ActivityMode = normMode; globalChanged = true; }
 
             if (onStartup && !state.FocusSynced) {
                 int loggedMinutes = FocusLog.TotalMinutes(store);
@@ -801,10 +699,17 @@ namespace Xiaosiyou {
                     }
                 }
                 state.FocusSynced = true;
-                changed = true;
+                globalChanged = true;
             }
 
-            if (changed) SaveNow();
+            bool charChanged = NormalizeCharacterFields(activeState, now);
+
+            if (globalChanged || (charChanged && IsDefaultCharacter(activeCharacterId))) {
+                SaveNow();
+            }
+            if (charChanged && !IsDefaultCharacter(activeCharacterId)) {
+                SaveCharacter(activeCharacterId, activeState);
+            }
         }
 
         PetLifeState LoadState() {
@@ -820,14 +725,17 @@ namespace Xiaosiyou {
         }
 
         void SaveNow() {
+            SyncDefaultCharacterToGlobal();
             if (store == null) {
                 dirty = false;
+                dirtyCharacters.Remove(DefaultCharacterId);
                 return;
             }
             dirty = true;
             try {
                 store.Save("pet-state", state);
                 dirty = false;
+                dirtyCharacters.Remove(DefaultCharacterId);
             } catch (IOException) {
             } catch (UnauthorizedAccessException) {
             }

@@ -172,29 +172,51 @@ namespace Xiaosiyou {
 
         // 画刷实例保持不变，只改颜色，所有已经引用它们的地方自动跟随。
         public static void ApplyOutfit(string key, BitmapSource idleSheet) {
+            ApplyOutfit(key, idleSheet, null);
+        }
+
+        // 支持角色独立头像（120x120），未提供时回退裁剪 idleSheet，同时更新全身图并广播刷新。
+        public static void ApplyOutfit(string key, BitmapSource idleSheet, BitmapSource avatar) {
             CurrentOutfit = String.IsNullOrEmpty(key) ? "original" : key;
             ApplyAccent(CurrentOutfit);
 
-            if (idleSheet != null) {
-                try {
-                    int w = idleSheet.PixelWidth;
-                    int h = idleSheet.PixelHeight;
-                    if (w >= 192 && h >= 208) {
-                        var head = new CroppedBitmap(idleSheet, new Int32Rect(36, 14, 120, 120));
-                        head.Freeze();
-                        AvatarHead = head;
-
-                        var full = new CroppedBitmap(idleSheet, new Int32Rect(0, 0, 192, 208));
-                        full.Freeze();
-                        AvatarFull = full;
-                    }
-                } catch (Exception) {
-                }
-            }
+            ImageSource head = avatar != null ? (ImageSource)avatar : CropHead(idleSheet);
+            ImageSource full = CropFull(idleSheet);
+            if (head != null) AvatarHead = head;
+            if (full != null) AvatarFull = full;
 
             if (initialized && Application.Current != null) RefreshResources(Application.Current);
 
             if (OutfitChanged != null) OutfitChanged();
+        }
+
+        internal static ImageSource CropHead(BitmapSource idleSheet) {
+            if (idleSheet == null) return null;
+            try {
+                if (idleSheet.PixelWidth >= 192 && idleSheet.PixelHeight >= 208) {
+                    var head = new CroppedBitmap(idleSheet, new Int32Rect(36, 14, 120, 120));
+                    head.Freeze();
+                    return head;
+                }
+                return idleSheet;
+            } catch (Exception) {
+                return null;
+            }
+        }
+
+        internal static ImageSource CropFull(BitmapSource idleSheet) {
+            if (idleSheet == null) return null;
+            try {
+                if (idleSheet.PixelWidth == 192 && idleSheet.PixelHeight == 208) return idleSheet;
+                if (idleSheet.PixelWidth >= 192 && idleSheet.PixelHeight >= 208) {
+                    var full = new CroppedBitmap(idleSheet, new Int32Rect(0, 0, 192, 208));
+                    full.Freeze();
+                    return full;
+                }
+                return idleSheet;
+            } catch (Exception) {
+                return null;
+            }
         }
 
         public static Style StyleOf(string key) {

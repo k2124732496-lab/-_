@@ -18,11 +18,18 @@ using System.Windows.Threading;
 
 namespace XiaosiyouVerify {
     static class Program {
+        static string characterSdkDir = "";
         const int CellWidth = 192;
         const int CellHeight = 208;
         const double FootYRatio = 198.0 / 208.0;
+        const double DangleHipYRatio = 158.0 / 208.0;
+        const double EdgeContactYRatio = 108.0 / 208.0;
+        const double RightHandXRatio = 168.0 / 192.0;
+        const double ClimbCycleSourcePx = 50.0;
         const double RunRequestAtMs = 500.0;
         const double ScenarioTimeoutMs = 15000.0;
+        const double JumpCheckTimeoutMs = 5000.0;
+        const double ClimbCheckTimeoutMs = 10000.0;
         const double SettleHoldMs = 120.0;
         const int HotkeyToggleChat = 9001;
         const int HotkeyPrefillClip = 9002;
@@ -130,18 +137,39 @@ namespace XiaosiyouVerify {
             }
         }
 
+        sealed class MotionSample {
+            public double ElapsedMs, LeftDip, TopDip;
+            public string Action, PhysicsState, VaultPhase;
+            public int Frame;
+            public bool Flipped;
+        }
+
+        sealed class MotionCheckResult {
+            public string Name, Outfit, FinalAction, FinalPhysicsState;
+            public bool Passed;
+            public double TotalMs, StartLeftDip, StartTopDip, EndLeftDip, EndTopDip, PeakLiftDip;
+            public int RenderSamples, ExtraLandCount, JumpFallCount;
+            public List<string> ObservedStates = new List<string>();
+            public List<string> ObservedVaultPhases = new List<string>();
+            public List<string> Errors = new List<string>();
+            public List<MotionSample> Samples = new List<MotionSample>();
+        }
+
         sealed class VerifyReport {
             public string GeneratedAt;
             public string SourceExe;
             public long ExeBytes;
             public bool AllPassed;
             public string FocusInboxSmoke = "not run";
+            public string CharacterSdkSmoke = "not run";
             public string SurfaceTrackingSmoke = "not run";
             public List<ResourceAudit> Resources;
             public List<ScenarioResult> Scenarios;
+            public List<MotionCheckResult> MotionChecks;
             public VerifyReport() {
                 Resources = new List<ResourceAudit>();
                 Scenarios = new List<ScenarioResult>();
+                MotionChecks = new List<MotionCheckResult>();
             }
         }
 
@@ -159,6 +187,7 @@ namespace XiaosiyouVerify {
                 : new[] { "original", "white", "navy", "star" };
             string sourceExe = args.Length >= 4 && !String.IsNullOrWhiteSpace(args[3]) ? args[3] : copiedExe;
             string compareWith = args.Length >= 5 && !String.IsNullOrWhiteSpace(args[4]) ? args[4].Trim() : "";
+            characterSdkDir = args.Length >= 6 ? args[5] : "";
 
             Directory.CreateDirectory(outDir);
 
@@ -240,10 +269,13 @@ namespace XiaosiyouVerify {
 
             report.AllPassed = report.Resources.Count == outfits.Length
                 && report.Scenarios.Count == outfits.Length
+                && report.MotionChecks.Count == 3
                 && report.Resources.All(r => r.Passed)
                 && report.Scenarios.All(s => s.Passed)
+                && report.MotionChecks.All(m => m.Passed)
                 && !report.FocusInboxSmoke.StartsWith("FAIL", StringComparison.Ordinal)
-                && !report.SurfaceTrackingSmoke.StartsWith("FAIL", StringComparison.Ordinal);
+                && !report.SurfaceTrackingSmoke.StartsWith("FAIL", StringComparison.Ordinal)
+                && (String.IsNullOrEmpty(characterSdkDir) || report.CharacterSdkSmoke.StartsWith("PASS", StringComparison.Ordinal));
 
             WriteOutputs(outDir, report);
             Console.WriteLine(BuildSummaryText(report));
@@ -641,6 +673,122 @@ namespace XiaosiyouVerify {
             finally { if (fixture != null) fixture.Close(); }
         }
 
+        static void RequireCharacter(bool condition, string label) {
+            if (!condition) throw new InvalidOperationException(label);
+        }
+
+        static object RoleProperty(object target, string name) {
+            return target.GetType().GetProperty(name).GetValue(target, null);
+        }
+
+        static string VerifyCharacterSdk(Window pet, Type petType, string sdk) {
+            const BindingFlags inst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var asm = petType.Assembly;
+            var catalog = asm.GetType("Xiaosiyou.CharacterCatalog");
+            string originalId = (string)catalog.GetProperty("ActiveId", stat).GetValue(null, null);
+            var switchCharacter = petType.GetMethod("SwitchToCharacter", inst);
+            try {
+                object local = ReadFieldValue(pet, petType, "local");
+                string dataDir = (string)RoleProperty(local, "DataDirectory");
+                string skins = Path.Combine(dataDir, "Skins");
+                var archive = asm.GetType("Xiaosiyou.SkinEditorArchive");
+                var manager = asm.GetType("Xiaosiyou.CharacterManager");
+                var docType = asm.GetType("Xiaosiyou.SkinEditorDocument");
+                var openZip = archive.GetMethod("Open", stat);
+                var install = manager.GetMethod("Install", stat);
+                object cloud = openZip.Invoke(null, new object[] { Path.Combine(sdk, "cloud-default.zip") });
+                object rain = openZip.Invoke(null, new object[] { Path.Combine(sdk, "cloud-rain.zip") });
+                object mini = docType.GetMethod("Open", stat).Invoke(null, new object[] { Path.Combine(sdk, "minimal-single-sprite") });
+                bool rejected = false;
+                try { install.Invoke(null, new object[] { skins, rain, false }); }
+                catch (TargetInvocationException) { rejected = true; }
+                RequireCharacter(rejected, "扩展缺主包应拒绝安装");
+                object mainPack = install.Invoke(null, new object[] { skins, cloud, false });
+                object rainPack = install.Invoke(null, new object[] { skins, rain, false });
+                install.Invoke(null, new object[] { skins, mini, false });
+                var refresh = petType.GetMethod("RefreshCatalog", inst);
+                refresh.Invoke(pet, new object[] { false, true, null });
+                RequireCharacter((string)catalog.GetProperty("ActiveId", stat).GetValue(null, null) == originalId, "安装不应自动切换");
+                // 验证菜单实际生成并调用与菜单点击相同的切换逻辑。
+                var menu = (MenuItem)ReadFieldValue(pet, petType, "characterMenu");
+                // Theme.MenuEntry 可能使用自定义内容；直接调用其同一处理方法并核验菜单数量。
+                RequireCharacter(menu.Items.OfType<MenuItem>().Count(i => i.IsCheckable) >= 3, "角色菜单缺少示例与最小包");
+                switchCharacter.Invoke(pet, new object[] { "cloud" });
+                RequireCharacter((string)catalog.GetProperty("ActiveId", stat).GetValue(null, null) == "cloud", "主包切换失败");
+                RequireCharacter(!((bool)petType.GetMethod("CanPlayAction", inst).Invoke(pet, new object[] { "慢走" })), "缺少走路图集却启用位移");
+                var actions = asm.GetType("Xiaosiyou.CharacterActions");
+                var match = actions.GetMethod("Match", stat);
+                RequireCharacter(match.Invoke(null, new object[] { mainPack, "行礼" }) != null, "自定义别名未识别");
+                RequireCharacter(match.Invoke(null, new object[] { mainPack, "小丝侑请敬礼" }) == null, "错误角色被匹配");
+                InvokePlay(pet, petType, "custom:salute");
+                RequireCharacter(ReadStringField(pet, petType, "action") == "custom:salute", "自定义动作未实际播放");
+                var sprite = (Image)ReadFieldValue(pet, petType, "sprite");
+                var first = sprite.Source as BitmapSource;
+                TrySetField(pet, petType, "frame", 5);
+                InvokeDisplay(pet, petType);
+                var last = sprite.Source as BitmapSource;
+                RequireCharacter(first != null && last != null && first.PixelWidth == 192 && last.PixelWidth == 192 && !Object.ReferenceEquals(first, last), "自定义六帧未切换");
+                // 创建真实对话面板，不调用网络；验证两个角色身份与后台表现。
+                object desk = ReadFieldValue(pet, petType, "chat");
+                object files = ReadFieldValue(desk, desk.GetType(), "files");
+                var create = files.GetType().GetMethod("Create", inst);
+                object cloudConv = create.Invoke(files, new object[] { "角色 SDK QA", null, null });
+                RequireCharacter((string)RoleProperty(cloudConv, "CharacterId") == "cloud", "新对话未绑定当前角色");
+                object panel = desk.GetType().GetMethod("Panel", inst).Invoke(desk, new object[] { cloudConv });
+                var panelType = panel.GetType();
+                object[] tagArgs = { "[动作:敬礼]你好", mainPack, false, null, null, null };
+                RequireCharacter((bool)panelType.GetMethod("TryExtractLeadingActionTag", stat).Invoke(null, tagArgs) && (string)tagArgs[3] == "custom:salute" && (string)tagArgs[5] == "你好", "AI 动作标签解析失败");
+                string persona = (string)local.GetType().GetMethod("ResolvePersonaFor", inst).Invoke(local, new object[] { "cloud" });
+                RequireCharacter(!String.IsNullOrWhiteSpace(persona), "主包默认人设未加载");
+                string own = Path.Combine(dataDir, "Characters", "cloud", "Memory.md");
+                Directory.CreateDirectory(Path.GetDirectoryName(own));
+                File.WriteAllText(own, "QA 本地独立人设", new UTF8Encoding(false));
+                docType.GetProperty("Version").SetValue(cloud, "1.1", null);
+                install.Invoke(null, new object[] { skins, cloud, true });
+                refresh.Invoke(pet, new object[] { false, true, null });
+                RequireCharacter((string)local.GetType().GetMethod("ResolvePersonaFor", inst).Invoke(local, new object[] { "cloud" }) == "QA 本地独立人设", "升级覆盖本地独立人设");
+                var select = petType.GetMethod("TrySelectByKey", inst);
+                RequireCharacter((bool)select.Invoke(pet, new object[] { "role:cloud:rain", true }), "无法应用雨衣");
+                RequireCharacter((string)catalog.GetProperty("ActiveId", stat).GetValue(null, null) == "cloud" && (string)RoleProperty(cloudConv, "CharacterId") == "cloud", "换装改变角色或对话");
+                InvokePlay(pet, petType, "idle");
+                InvokePlay(pet, petType, "custom:salute");
+                RequireCharacter(ReadStringField(pet, petType, "action") != "custom:salute", "雨衣缺专属动作却串用旧图");
+                switchCharacter.Invoke(pet, new object[] { "cloud-mini" });
+                RequireCharacter((string)catalog.GetProperty("ActiveId", stat).GetValue(null, null) == "cloud-mini", "极简立绘无法运行");
+                InvokePlay(pet, petType, "慢走");
+                RequireCharacter(ReadFieldValue(pet, petType, "walk") == null, "极简立绘滑行");
+                var signal = petType.GetMethod("OnChatSignal", inst);
+                signal.Invoke(pet, new object[] { cloudConv, "running" });
+                signal.Invoke(pet, new object[] { cloudConv, "custom:salute" });
+                signal.Invoke(pet, new object[] { cloudConv, "finished" });
+                RequireCharacter(ReadStringField(pet, petType, "action") != "custom:salute" && ReadIntField(pet, petType, "waiting") == 0, "后台角色串台");
+                switchCharacter.Invoke(pet, new object[] { "cloud" });
+                object active = catalog.GetProperty("ActivePack", stat).GetValue(null, null);
+                RequireCharacter((string)RoleProperty(active, "OutfitId") == "rain", "未恢复角色上次衣装");
+                switchCharacter.Invoke(pet, new object[] { "xiaosiyou" });
+                object builtInConv = create.Invoke(files, new object[] { "内置 QA", null, null });
+                RequireCharacter((string)RoleProperty(builtInConv, "CharacterId") == "xiaosiyou" && (string)RoleProperty(cloudConv, "CharacterId") == "cloud", "旧对话被重新绑定");
+                // 经与管理器相同的备份卸载路径移除主包，确认人设/聊天保留且扩展不可用。
+                object latest = catalog.GetMethod("Main", stat).Invoke(null, new object[] { "cloud" });
+                manager.GetMethod("MovePackToBackup", stat).Invoke(null, new object[] { skins, latest });
+                refresh.Invoke(pet, new object[] { false, true, null });
+                RequireCharacter(!(bool)catalog.GetMethod("Available", stat).Invoke(null, new object[] { "cloud" }) && File.Exists(own), "卸载破坏本地人设或孤立服装仍可使用");
+                rejected = false;
+                try { local.GetType().GetMethod("ResolvePersonaFor", inst).Invoke(local, new object[] { "cloud" }); }
+                catch (TargetInvocationException) { rejected = true; }
+                RequireCharacter(rejected, "缺主包对话仍可代答");
+                install.Invoke(null, new object[] { skins, cloud, false });
+                refresh.Invoke(pet, new object[] { false, true, null });
+                RequireCharacter((string)local.GetType().GetMethod("ResolvePersonaFor", inst).Invoke(local, new object[] { "cloud" }) == "QA 本地独立人设", "重装未恢复本地人设");
+                return "PASS: ZIP install, orphan protection, real WPF switch and custom rendering, AI tag, minimal role, per-role chat/appearance, update and uninstall/reinstall";
+            } catch (Exception ex) {
+                return "FAIL: " + ex.GetBaseException().Message;
+            } finally {
+                try { switchCharacter.Invoke(pet, new object[] { originalId }); } catch (Exception) { }
+            }
+        }
+
         static void RunAllScenarios(
             Window pet,
             Type petType,
@@ -649,6 +797,10 @@ namespace XiaosiyouVerify {
             string outDir,
             VerifyReport report,
             Application app) {
+            if (!String.IsNullOrEmpty(characterSdkDir)) {
+                report.CharacterSdkSmoke = VerifyCharacterSdk(pet, petType, characterSdkDir);
+                Console.WriteLine("Character SDK WPF smoke: " + report.CharacterSdkSmoke);
+            }
             report.FocusInboxSmoke = VerifyFocusInbox(pet, petType);
             Console.WriteLine("Focus inbox WPF smoke: " + report.FocusInboxSmoke);
             report.SurfaceTrackingSmoke = VerifySurfaceTracking(pet, petType);
@@ -657,8 +809,11 @@ namespace XiaosiyouVerify {
             Action runNext = null;
             runNext = delegate {
                 if (index >= outfits.Length) {
-                    try { pet.Close(); } catch (Exception) { }
-                    app.Shutdown();
+                    string firstOutfit = outfits.Length > 0 ? outfits[0] : "original";
+                    RunJumpAndClimbChecks(pet, petType, firstOutfit, report, delegate {
+                        try { pet.Close(); } catch (Exception) { }
+                        app.Shutdown();
+                    });
                     return;
                 }
                 string outfit = outfits[index];
@@ -1098,22 +1253,276 @@ namespace XiaosiyouVerify {
             }
         }
 
-        // 若产品已挂载 PetPhysicsEngine，切换测试起点后静默同步几何，避免重力/旧窗口附着干扰水平步态采样。
-        static void DetachPhysicsIfPresent(Window pet, Type petType) {
-            object physics = ReadFieldValue(pet, petType, "physics");
-            if (physics == null) return;
-            double scale = 2.0 / 3.0;
-            object scaleObj = ReadFieldValue(pet, petType, "petScale");
-            if (scaleObj is double) scale = (double)scaleObj;
-            MethodInfo detach = physics.GetType().GetMethod("DetachQuietly",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                null,
-                new[] { typeof(double), typeof(double), typeof(double), typeof(double), typeof(double) },
-                null);
-            if (detach != null) {
-                try { detach.Invoke(physics, new object[] { pet.Left, pet.Top, pet.Width, pet.Height, scale }); }
-                catch (Exception) { }
+        // 首套服装依次执行普通跳跃、左沿翻上站稳、右沿翻上坐下三段短验收，结束或异常时统一清理假窗与物理状态。
+        static void RunJumpAndClimbChecks(Window pet, Type petType, string outfit, VerifyReport report, Action onDone) {
+            Window fixture = null;
+            Action closeFixture = delegate {
+                DetachPhysicsIfPresent(pet, petType);
+                if (fixture != null) { try { fixture.Close(); } catch (Exception) { } fixture = null; }
+            };
+            EventHandler onPetClosed = delegate { closeFixture(); };
+            pet.Closed += onPetClosed;
+            Action finishAll = delegate { closeFixture(); pet.Closed -= onPetClosed; onDone(); };
+
+            Rect work = GetCurrentWorkAreaDip(pet);
+            RunMotionCheck(pet, petType, outfit, "jump", work, IntPtr.Zero, Rect.Empty, 0, 0, null, false, delegate(MotionCheckResult jumpRes) {
+                report.MotionChecks.Add(jumpRes);
+                pet.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate {
+                    IntPtr hwnd; Rect bounds; double safeL, safeR; string err;
+                    if (!CreateClimbFixture(pet, petType, work, GetToDip(pet), out fixture, out hwnd, out bounds, out safeL, out safeR, out err)) {
+                        var lf = new MotionCheckResult { Name = "climb-left-stand", Outfit = outfit }; lf.Errors.Add(err);
+                        var rf = new MotionCheckResult { Name = "climb-right-sit", Outfit = outfit }; rf.Errors.Add(err);
+                        report.MotionChecks.Add(lf); report.MotionChecks.Add(rf);
+                        finishAll();
+                        return;
+                    }
+                    RunMotionCheck(pet, petType, outfit, "climb-left-stand", work, hwnd, bounds, safeL, safeR, "WindowLeft", false, delegate(MotionCheckResult leftRes) {
+                        report.MotionChecks.Add(leftRes);
+                        pet.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate {
+                            RunMotionCheck(pet, petType, outfit, "climb-right-sit", work, hwnd, bounds, safeL, safeR, "WindowRight", true, delegate(MotionCheckResult rightRes) {
+                                report.MotionChecks.Add(rightRes);
+                                pet.Dispatcher.BeginInvoke(DispatcherPriority.Background, finishAll);
+                            });
+                        }));
+                    });
+                }));
+            });
+        }
+
+        // 创建满足 TryGetWindowSafeTop 与攀爬高度要求的临时真实窗口；遇置顶遮挡时换位重试一次。
+        static bool CreateClimbFixture(Window pet, Type petType, Rect work, Matrix toDip,
+            out Window fixture, out IntPtr hwnd, out Rect bounds, out double safeL, out double safeR, out string err) {
+            fixture = null; hwnd = IntPtr.Zero; bounds = Rect.Empty; safeL = 0; safeR = 0; err = "";
+            object tracker = ReadFieldValue(pet, petType, "surfaceTracker");
+            Type tt = tracker.GetType(), kt = petType.Assembly.GetType("Xiaosiyou.SurfaceKind", true);
+            MethodInfo safeTop = tt.GetMethod("TryGetWindowSafeTop"), track = tt.GetMethod("TrackAttachedWindow");
+            MethodInfo resetOcc = tt.GetMethod("ResetOcclusionCheck", Type.EmptyTypes);
+
+            double sideMargin = Math.Max(140.0, pet.Width + 40.0), headroom = Math.Max(140.0, pet.Height * 1.15);
+            double winW = Math.Min(360.0, Math.Max(260.0, work.Width - sideMargin * 2.0));
+            double winH = Math.Min(210.0, Math.Max(150.0, work.Height - headroom - 40.0));
+            double minTop = work.Top + headroom, maxTop = work.Bottom - winH - 20.0;
+            if (work.Width < winW + pet.Width * 1.4 || maxTop < minTop) { err = "工作区可用空间不足"; return false; }
+
+            double left0 = work.Left + (work.Width - winW) * 0.5;
+            double top0 = Math.Min(maxTop, minTop + Math.Min(40.0, (maxTop - minTop) * 0.35));
+            double left1 = Math.Max(work.Left + pet.Width * 0.8, work.Left + (work.Width - winW) * 0.25);
+            double top1 = Math.Min(maxTop, minTop + (maxTop - minTop) * 0.65);
+
+            try {
+                fixture = new Window {
+                    Title = "Xiaosiyou climb QA fixture", Width = winW, Height = winH, Left = left0, Top = top0,
+                    ShowActivated = false, ShowInTaskbar = false, Topmost = true,
+                    Content = new TextBlock { Text = "Temporary offline climb/vault fixture" }
+                };
+                fixture.Show(); fixture.UpdateLayout();
+                hwnd = new WindowInteropHelper(fixture).Handle;
+                double baseCycle = Math.Max(1.0, pet.Height * (ClimbCycleSourcePx / 208.0));
+                object[] kinds = { Enum.Parse(kt, "WindowTop"), Enum.Parse(kt, "WindowLeft"), Enum.Parse(kt, "WindowRight") };
+
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    if (attempt == 1) { fixture.Left = left1; fixture.Top = top1; fixture.UpdateLayout(); }
+                    object[] topArgs = { hwnd, toDip, work, Rect.Empty, 0.0, 0.0 };
+                    if (!(bool)safeTop.Invoke(tracker, topArgs)) { err = "临时窗口未满足 TryGetWindowSafeTop"; continue; }
+                    bounds = (Rect)topArgs[3]; safeL = (double)topArgs[4]; safeR = (double)topArgs[5];
+                    double topCornerY = bounds.Top + 6.0 - pet.Height * EdgeContactYRatio;
+                    double maxEndY = Math.Min(work.Bottom - pet.Height * FootYRatio - 4.0, bounds.Bottom - 16.0 - pet.Height * EdgeContactYRatio);
+                    if (maxEndY - topCornerY < baseCycle * 0.6 || bounds.Top - pet.Height * FootYRatio < work.Top - 8.0) {
+                        err = "临时窗口攀爬高度或顶部空间不足"; continue;
+                    }
+                    double grabY = Math.Min(maxEndY, topCornerY + baseCycle * 1.15) + pet.Height * EdgeContactYRatio;
+                    double[] cx = { (safeL + safeR) * 0.5, bounds.Left, bounds.Right }, cy = { bounds.Top, grabY, grabY };
+                    bool allOk = true, anyOcc = false;
+                    for (int k = 0; k < 3; k++) {
+                        resetOcc.Invoke(tracker, null);
+                        object tr = track.Invoke(tracker, new object[] { hwnd, kinds[k], cx[k], cy[k], bounds, toDip, work, Rect.Empty });
+                        Type rt = tr.GetType();
+                        if (!(bool)rt.GetField("IsSupported").GetValue(tr)) {
+                            allOk = false;
+                            if ((bool)rt.GetField("LostByOcclusion").GetValue(tr)) anyOcc = true;
+                            break;
+                        }
+                    }
+                    if (allOk) return true;
+                    err = anyOcc ? "临时窗口被置顶窗口遮挡" : "临时窗口边沿不可稳定支撑";
+                    if (!anyOcc) break;
+                }
+            } catch (Exception ex) { err = "创建临时窗异常：" + ex.GetBaseException().Message; }
+            if (fixture != null) { try { fixture.Close(); } catch (Exception) { } fixture = null; }
+            return false;
+        }
+
+        // 统一执行普通跳跃（edgeName 为空）与左右沿攀爬翻窗：共享复位、采样、超时收尾与断言。
+        static void RunMotionCheck(Window pet, Type petType, string outfit, string checkName, Rect work,
+            IntPtr fixtureHwnd, Rect bounds, double safeL, double safeR, string edgeName, bool sitOnArrive,
+            Action<MotionCheckResult> onDone) {
+            var result = new MotionCheckResult { Name = checkName, Outfit = outfit };
+            bool isClimb = !String.IsNullOrEmpty(edgeName);
+            EventHandler onRender = null;
+            try {
+                double startX, startY, endX = 0.0, endY = 0.0;
+                if (!isClimb) {
+                    startX = work.Left + Math.Max(0.0, (work.Width - pet.Width) * 0.5);
+                    startY = Math.Max(work.Top, work.Bottom - pet.Height * FootYRatio);
+                } else {
+                    bool isLeft = edgeName == "WindowLeft";
+                    endX = (isLeft ? bounds.Left : bounds.Right) - pet.Width * (isLeft ? RightHandXRatio : (1.0 - RightHandXRatio));
+                    double baseCycle = Math.Max(1.0, pet.Height * (ClimbCycleSourcePx / 208.0));
+                    double topCornerY = bounds.Top + 6.0 - pet.Height * EdgeContactYRatio;
+                    double maxEndY = Math.Min(work.Bottom - pet.Height * FootYRatio - 4.0, bounds.Bottom - 16.0 - pet.Height * EdgeContactYRatio);
+                    endY = Math.Min(maxEndY, topCornerY + baseCycle * 1.15);
+                    startX = isLeft ? Math.Max(work.Left + 4.0, endX - 60.0) : Math.Min(work.Right - pet.Width - 4.0, endX + 60.0);
+                    startY = Math.Min(work.Bottom - pet.Height * FootYRatio, endY + 50.0);
+                }
+
+                // 统一起点复位，避免残留排队动作或旧物理状态串扰。
+                DetachPhysicsIfPresent(pet, petType);
+                TrySetField(pet, petType, "quietMode", false); TrySetField(pet, petType, "waiting", 0);
+                TrySetField(pet, petType, "afterThinking", null);
+                InvokePlay(pet, petType, "idle");
+                TrySetField(pet, petType, "queuedAction", null); TrySetField(pet, petType, "releaseOffset", 0);
+                InvokeWear(pet, petType, outfit); TrySetField(pet, petType, "gaze", 4);
+                pet.Left = startX; pet.Top = startY;
+                DetachPhysicsIfPresent(pet, petType);
+                InvokeDisplay(pet, petType); pet.UpdateLayout();
+
+                result.StartLeftDip = Math.Round(pet.Left, 2); result.StartTopDip = Math.Round(pet.Top, 2);
+
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                object physics = ReadFieldValue(pet, petType, "surfacePhysics");
+                var spriteImg = ReadFieldValue(pet, petType, "sprite") as Image;
+                var sw = Stopwatch.StartNew();
+                if (!isClimb) {
+                    InvokePlay(pet, petType, "jumping");
+                    TrySetField(pet, petType, "inFollowUp", true);
+                } else {
+                    Type pt = physics.GetType(), kt = petType.Assembly.GetType("Xiaosiyou.SurfaceKind", true);
+                    pt.GetProperty("GravityEnabled", flags).SetValue(physics, true, null);
+                    pt.GetProperty("WindowClimbEnabled", flags).SetValue(physics, true, null);
+                    pt.GetMethod("StartBallisticJump", flags).Invoke(physics, new object[] {
+                        Enum.Parse(kt, edgeName), fixtureHwnd, bounds, endX, endY, true, sitOnArrive
+                    });
+                    petType.GetMethod("EnterActiveSurfaceAction", flags).Invoke(pet, new object[] { true });
+                }
+
+                bool seenJumping = false, seenJumpPose = false, lostSupport = false;
+                double minTop = pet.Top, settledSinceMs = -1.0, lastSampleMs = -100.0;
+                double timeoutMs = isClimb ? ClimbCheckTimeoutMs : JumpCheckTimeoutMs;
+                string prevAction = "", prevState = "", prevVault = "", dispAction = "", physState = "", vaultPhase = "";
+                int prevFrame = -999, dispFrame = 0, missingSprite = 0;
+
+                Action<double> sampleNow = delegate(double nowMs) {
+                    string curAction = ReadStringField(pet, petType, "action");
+                    object clip = ReadFieldValue(pet, petType, "surfacePoseClip");
+                    string clipName = clip != null ? ReadStringField(clip, clip.GetType(), "Name") : "";
+                    dispAction = (curAction == "surface" && !String.IsNullOrEmpty(clipName)) ? clipName : curAction;
+                    dispFrame = curAction == "surface" ? ReadIntField(pet, petType, "surfacePoseFrame") : ReadIntField(pet, petType, "frame");
+                    physState = ReadPropStr(physics, "State");
+                    vaultPhase = ReadPropStr(physics, "CurrentVaultPhase");
+
+                    if (!String.IsNullOrEmpty(physState) && !result.ObservedStates.Contains(physState)) result.ObservedStates.Add(physState);
+                    if (!String.IsNullOrEmpty(vaultPhase) && vaultPhase != "None" && !result.ObservedVaultPhases.Contains(vaultPhase)) result.ObservedVaultPhases.Add(vaultPhase);
+                    if (dispAction == "jumping") seenJumping = true;
+                    if (physState == "JumpingToSurface") {
+                        if (dispAction == "起跳") seenJumpPose = true;
+                        if (dispAction == "下落") result.JumpFallCount++;
+                    }
+                    if (isClimb && physState == "Airborne") lostSupport = true;
+                    if (curAction == "落地" || clipName == "落地") result.ExtraLandCount++;
+                    if (spriteImg == null || spriteImg.Source == null) missingSprite++;
+                    if (pet.Top < minTop) minTop = pet.Top;
+
+                    if (dispAction != prevAction || dispFrame != prevFrame || physState != prevState || vaultPhase != prevVault || nowMs - lastSampleMs >= 40.0) {
+                        lastSampleMs = nowMs; prevAction = dispAction; prevFrame = dispFrame; prevState = physState; prevVault = vaultPhase;
+                        result.Samples.Add(new MotionSample {
+                            ElapsedMs = Math.Round(nowMs, 1), Action = dispAction, PhysicsState = physState, VaultPhase = vaultPhase,
+                            Frame = dispFrame, Flipped = IsSpriteFlipped(pet, petType),
+                            LeftDip = Math.Round(pet.Left, 2), TopDip = Math.Round(pet.Top, 2)
+                        });
+                    }
+                };
+
+                Action<double, bool> finish = delegate(double nowMs, bool completed) {
+                    if (onRender != null) CompositionTarget.Rendering -= onRender;
+                    result.TotalMs = Math.Round(nowMs, 1);
+                    result.EndLeftDip = Math.Round(pet.Left, 2); result.EndTopDip = Math.Round(pet.Top, 2);
+                    result.PeakLiftDip = Math.Round(result.StartTopDip - minTop, 2);
+                    result.FinalAction = dispAction; result.FinalPhysicsState = physState;
+
+                    if (!completed) {
+                        result.Errors.Add(lostSupport ? "攀爬翻窗中途失去窗口支撑转为下落"
+                            : String.Format(CultureInfo.InvariantCulture, "{0} 超时（{1:F0}ms，状态={2}，动作={3}）", checkName, nowMs, physState, dispAction));
+                    } else {
+                        if (result.ExtraLandCount > 0) result.Errors.Add("出现多余「落地」动作");
+                        if (missingSprite > 0) result.Errors.Add("存在空精灵源");
+                        if (!isClimb) {
+                            if (!seenJumping || result.PeakLiftDip < 15.0) result.Errors.Add("未观察到有效跳跃抬升：" + result.PeakLiftDip);
+                            if (Math.Abs(result.EndTopDip - result.StartTopDip) > 2.5 || Math.Abs(result.EndLeftDip - result.StartLeftDip) > 2.5) result.Errors.Add("跳后未回到起跳位");
+                            if (result.Samples.Count < 4) result.Errors.Add("采样点数不足");
+                        } else {
+                            string[] needStates = { "JumpingToSurface", "EdgeHang", "Climbing", "Vaulting" };
+                            for (int i = 0; i < needStates.Length; i++)
+                                if (!result.ObservedStates.Contains(needStates[i])) result.Errors.Add("缺少状态 " + needStates[i]);
+                            if (!result.ObservedVaultPhases.Contains("CornerVault") || !result.ObservedVaultPhases.Contains("TurnToFront")) result.Errors.Add("翻窗缺少 CornerVault/TurnToFront");
+                            if (sitOnArrive && !result.ObservedVaultPhases.Contains("SitDown")) result.Errors.Add("坐下翻窗缺少 SitDown");
+                            if (!seenJumpPose || result.JumpFallCount > 0) result.Errors.Add("起跳阶段姿态异常（未见起跳或误切下落）");
+                            object winObj = ReadProp(physics, "AttachedWindow");
+                            if (!(winObj is IntPtr) || (IntPtr)winObj != fixtureHwnd) result.Errors.Add("附着窗口句柄不匹配");
+                            double expTop = bounds.Top - pet.Height * (sitOnArrive ? DangleHipYRatio : FootYRatio);
+                            if (Math.Abs(result.EndTopDip - expTop) > 4.5) result.Errors.Add(String.Format(CultureInfo.InvariantCulture, "终态高度偏差（{0:F1}!={1:F1}）", result.EndTopDip, expTop));
+                            double cx = result.EndLeftDip + pet.Width * 0.5;
+                            if (cx < safeL - 6.0 || cx > safeR + 6.0) result.Errors.Add("终态水平超出窗顶安全区");
+                            if (result.Samples.Count < 8) result.Errors.Add("采样点数不足");
+                        }
+                    }
+
+                    result.Passed = result.Errors.Count == 0;
+                    // 收尾及超时统一复位物理与动作，避免遗留渲染回调影响后续场景。
+                    DetachPhysicsIfPresent(pet, petType);
+                    if (!completed) InvokePlay(pet, petType, "idle");
+                    onDone(result);
+                };
+
+                sampleNow(0.0);
+                onRender = delegate {
+                    double nowMs = sw.Elapsed.TotalMilliseconds;
+                    result.RenderSamples++;
+                    sampleNow(nowMs);
+                    string surface = isClimb ? ReadPropStr(physics, "AttachedSurface") : "";
+                    bool goal = !isClimb ? (seenJumping && dispAction == "idle")
+                        : (sitOnArrive ? (physState == "DangleSit" && surface == "WindowTop" && dispAction == "垂腿坐")
+                                       : (physState == "Grounded" && surface == "WindowTop" && dispAction == "idle"));
+                    if (goal) {
+                        if (settledSinceMs < 0.0) settledSinceMs = nowMs;
+                        if (nowMs - settledSinceMs >= SettleHoldMs) { finish(nowMs, true); return; }
+                    } else settledSinceMs = -1.0;
+                    if (lostSupport || nowMs >= timeoutMs) finish(nowMs, false);
+                };
+                CompositionTarget.Rendering += onRender;
+            } catch (Exception ex) {
+                if (onRender != null) CompositionTarget.Rendering -= onRender;
+                result.Errors.Add(checkName + " 异常：" + ex.GetBaseException().Message);
+                DetachPhysicsIfPresent(pet, petType);
+                onDone(result);
             }
+        }
+
+        static Matrix GetToDip(Window w) {
+            PresentationSource src = PresentationSource.FromVisual(w);
+            return src != null && src.CompositionTarget != null ? src.CompositionTarget.TransformFromDevice : Matrix.Identity;
+        }
+
+        static object ReadProp(object target, string name) {
+            PropertyInfo p = target == null ? null : target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return p != null ? p.GetValue(target, null) : null;
+        }
+
+        static string ReadPropStr(object target, string name) { object v = ReadProp(target, name); return v == null ? "" : v.ToString(); }
+
+        // 切换测试起点或超时收尾时静默中断表面物理并同步几何。
+        static void DetachPhysicsIfPresent(Window pet, Type petType) {
+            MethodInfo m = petType.GetMethod("InterruptSurface", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (m != null) m.Invoke(pet, null);
         }
 
         static void InvokeDisplay(Window pet, Type petType) {
@@ -1167,6 +1576,9 @@ namespace XiaosiyouVerify {
             sb.AppendLine("时间：" + report.GeneratedAt);
             sb.AppendLine("程序：" + report.SourceExe + " (" + report.ExeBytes + " 字节)");
             sb.AppendLine("总结果：" + (report.AllPassed ? "通过" : "存在失败"));
+            sb.AppendLine("角色 SDK：" + report.CharacterSdkSmoke);
+            sb.AppendLine("专注收纳：" + report.FocusInboxSmoke);
+            sb.AppendLine("窗口跟踪：" + report.SurfaceTrackingSmoke);
             sb.AppendLine();
             sb.AppendLine("[1] 四套动作资源核验");
             for (int i = 0; i < report.Resources.Count; i++) {
@@ -1190,6 +1602,17 @@ namespace XiaosiyouVerify {
                     s.MaxFrameIntervalMs, s.P95FrameIntervalMs,
                     s.RunToSettledMs, s.TotalDisplacementDip, s.SheetFile ?? "-",
                     s.Errors.Count > 0 ? " | 错误：" + String.Join("; ", s.Errors.ToArray()) : ""));
+            }
+            sb.AppendLine();
+            sb.AppendLine("[3] WPF 实时跳跃与左右翻窗验收（首套）");
+            for (int i = 0; i < report.MotionChecks.Count; i++) {
+                MotionCheckResult m = report.MotionChecks[i];
+                sb.AppendLine(String.Format(CultureInfo.InvariantCulture,
+                    "  {0,-16} | {1} | 服装={2} | 耗时={3:F1}ms | 终态={4}/{5} | 多余落地={6} | 样本={7}{8}",
+                    m.Name, m.Passed ? "通过" : "失败", m.Outfit, m.TotalMs,
+                    m.FinalPhysicsState ?? "-", m.FinalAction ?? "-",
+                    m.ExtraLandCount, m.Samples.Count,
+                    m.Errors.Count > 0 ? " | 错误：" + String.Join("; ", m.Errors.ToArray()) : ""));
             }
             return sb.ToString();
         }

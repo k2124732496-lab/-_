@@ -145,6 +145,7 @@ namespace Xiaosiyou {
         DispatcherTimer statusClearTimer;
         DateTime lastAutoEmotion = DateTime.MinValue;
         Ellipse portraitGlow;
+        TextBlock welcomeTitle;
         readonly List<Line> renderedLines = new List<Line>();
         bool showingWelcome;
         bool initialLoad;
@@ -771,6 +772,7 @@ namespace Xiaosiyou {
                 Append(line, i, false);
                 renderedLines.Add(new Line { role = line.role, content = line.content });
             }
+            SyncCharacterAvatars();
 
             if (busy) {
                 if (streamCard != null && !turns.Children.Contains(streamCard)) turns.Children.Add(streamCard);
@@ -840,13 +842,7 @@ namespace Xiaosiyou {
                 Dispatcher.BeginInvoke(new Action(OnOutfitChanged));
                 return;
             }
-            foreach (var img in headAvatars) img.Source = Theme.AvatarHead;
-            foreach (var img in fullAvatars) img.Source = Theme.AvatarFull;
-            // 道具名称和点击回应也跟随服装，下次展开时重建。
-            if (gesturePopup != null) {
-                gesturePopup.IsOpen = false;
-                gesturePopup = null;
-            }
+            SyncCharacterUi();
             if (portraitGlow != null) {
                 portraitGlow.Fill = Theme.RadialGlow(Theme.Accent.Color, Theme.IsNight ? 0.30 : 0.24);
             }
@@ -878,42 +874,101 @@ namespace Xiaosiyou {
             };
 
             var stack = new StackPanel();
-            stack.Children.Add(new TextBlock {
-                Text = "情绪表情",
-                FontSize = 11.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Muted,
-                Margin = new Thickness(2, 0, 0, 6)
-            });
-
-            var exprGrid = new UniformGrid { Columns = 3 };
-            foreach (var g in PetGesture.All.Where(x => x.IsExpression)) {
-                exprGrid.Children.Add(GestureTile(g.Name, g.Title, g.Reply));
+            if (!IsCharacterAvailable()) {
+                stack.Children.Add(new TextBlock {
+                    Text = "当前角色主包缺失，暂无可用动作。",
+                    FontSize = 12,
+                    Foreground = Theme.Muted,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 4, 2, 4)
+                });
+                card.Child = stack;
+                pop.Child = Theme.Shadowed(card, 16, 4, 0.16);
+                return pop;
             }
-            stack.Children.Add(exprGrid);
 
-            stack.Children.Add(new TextBlock {
-                Text = "日常动作",
-                FontSize = 11.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = Theme.Muted,
-                Margin = new Thickness(2, 10, 0, 6)
-            });
+            SkinPack pack = ResolveAppearancePack();
+            bool hasAnySection = false;
 
-            var actGrid = new UniformGrid { Columns = 3 };
-            foreach (var g in PetGesture.All.Where(x => !x.IsExpression)) {
-                actGrid.Children.Add(GestureTile(g.Name, g.Title, g.Reply));
+            var expressions = PetGesture.All.Where(x => x.IsExpression && SupportsGesture(pack, x)).ToList();
+            if (expressions.Count > 0) {
+                stack.Children.Add(new TextBlock {
+                    Text = "情绪表情",
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Theme.Muted,
+                    Margin = new Thickness(2, 0, 0, 6)
+                });
+                var exprGrid = new UniformGrid { Columns = 3 };
+                foreach (var g in expressions) {
+                    exprGrid.Children.Add(GestureTile(g.Name, g.Title, g.Reply, pack));
+                }
+                stack.Children.Add(exprGrid);
+                hasAnySection = true;
             }
-            actGrid.Children.Add(GestureTile("jumping", "跳一下", "跳一下！"));
-            actGrid.Children.Add(GestureTile("run", "跑一段", "我开跑啦！"));
-            stack.Children.Add(actGrid);
+
+            var dailyTiles = new List<Button>();
+            foreach (var g in PetGesture.All.Where(x => !x.IsExpression && SupportsGesture(pack, x))) {
+                string title = g == PetGesture.Prop ? ResolvePropTitle(pack) : g.Title;
+                string reply = g == PetGesture.Prop ? ResolvePropReply(pack) : g.Reply;
+                dailyTiles.Add(GestureTile(g.Name, title, reply, pack));
+            }
+            if (SupportsGesture(pack, PetGesture.Jump)) dailyTiles.Add(GestureTile("jumping", "跳一下", "跳一下！", pack));
+            if (SupportsGesture(pack, PetGesture.Run)) dailyTiles.Add(GestureTile("run", "跑一段", "我开跑啦！", pack));
+            if (dailyTiles.Count > 0) {
+                stack.Children.Add(new TextBlock {
+                    Text = "日常动作",
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Theme.Muted,
+                    Margin = new Thickness(2, hasAnySection ? 10 : 0, 0, 6)
+                });
+                var actGrid = new UniformGrid { Columns = 3 };
+                foreach (var tile in dailyTiles) actGrid.Children.Add(tile);
+                stack.Children.Add(actGrid);
+                hasAnySection = true;
+            }
+
+            if (pack != null && pack.Actions != null && pack.Actions.Length > 0) {
+                var customTiles = new List<Button>();
+                for (int i = 0; i < pack.Actions.Length; i++) {
+                    CharacterAction custom = pack.Actions[i];
+                    if (custom == null || String.IsNullOrWhiteSpace(custom.id)) continue;
+                    string label = !String.IsNullOrWhiteSpace(custom.name) ? custom.name.Trim() : custom.id;
+                    string reply = !String.IsNullOrWhiteSpace(custom.reply) ? custom.reply.Trim() : (label + "！");
+                    customTiles.Add(GestureTile(custom.Key, label, reply, pack));
+                }
+                if (customTiles.Count > 0) {
+                    stack.Children.Add(new TextBlock {
+                        Text = "专属动作",
+                        FontSize = 11.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Theme.Muted,
+                        Margin = new Thickness(2, hasAnySection ? 10 : 0, 0, 6)
+                    });
+                    var customGrid = new UniformGrid { Columns = 3 };
+                    foreach (var tile in customTiles) customGrid.Children.Add(tile);
+                    stack.Children.Add(customGrid);
+                    hasAnySection = true;
+                }
+            }
+
+            if (!hasAnySection) {
+                stack.Children.Add(new TextBlock {
+                    Text = "当前角色暂未配置可表演的动作。",
+                    FontSize = 12,
+                    Foreground = Theme.Muted,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 4, 2, 4)
+                });
+            }
 
             card.Child = stack;
             pop.Child = Theme.Shadowed(card, 16, 4, 0.16);
             return pop;
         }
 
-        Button GestureTile(string actionKey, string title, string replyText) {
+        Button GestureTile(string actionKey, string title, string replyText, SkinPack pack) {
             var itemStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
             var lift = new TranslateTransform();
             var frame = new Border {
@@ -927,7 +982,7 @@ namespace Xiaosiyou {
                 HorizontalAlignment = HorizontalAlignment.Center,
                 RenderTransform = lift
             };
-            var img = new Image { Source = Theme.GestureThumb(actionKey), Stretch = Stretch.Uniform };
+            var img = new Image { Source = CharacterActionThumb(actionKey, pack), Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
             frame.Child = img;
             itemStack.Children.Add(frame);
@@ -958,7 +1013,7 @@ namespace Xiaosiyou {
             btn.Click += delegate {
                 if (gesturePopup != null) gesturePopup.IsOpen = false;
                 animate(actionKey);
-                ShowTransientStatus("小丝侑：" + replyText);
+                ShowTransientStatus(CharacterName() + "：" + replyText);
             };
             return btn;
         }
@@ -976,9 +1031,10 @@ namespace Xiaosiyou {
         }
 
         void SyncComposerShortcut() {
+            string name = CharacterName();
             placeholder.Text = chat.Ui.EnterToSend
-                ? "和小丝侑说点什么…（Enter 发送 · Shift+Enter 换行）"
-                : "和小丝侑说点什么…（Ctrl+Enter 发送）";
+                ? "和" + name + "说点什么…（Enter 发送 · Shift+Enter 换行）"
+                : "和" + name + "说点什么…（Ctrl+Enter 发送）";
         }
 
         void OnUiChanged() {
@@ -1263,6 +1319,7 @@ namespace Xiaosiyou {
                         Append(line, i, !initialLoad);
                         renderedLines.Add(new Line { role = line.role, content = line.content });
                     }
+                    SyncCharacterAvatars();
                     if (stick && !initialLoad && String.IsNullOrEmpty(activeSearchQuery)) scroll.ScrollToEnd();
                 }
 
@@ -1290,6 +1347,8 @@ namespace Xiaosiyou {
                 SetStatus("", false);
             }
 
+            SyncComposerShortcut();
+            SyncMissingMainPackBanner();
             UpdateReadingBar();
         }
 
@@ -1319,7 +1378,7 @@ namespace Xiaosiyou {
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            var portrait = new Image { Source = Theme.AvatarFull, Stretch = Stretch.Uniform };
+            var portrait = new Image { Source = CharacterFullAvatar(), Stretch = Stretch.Uniform };
             RenderOptions.SetBitmapScalingMode(portrait, BitmapScalingMode.HighQuality);
             fullAvatars.Add(portrait);
             portraitBox.Child = portrait;
@@ -1367,14 +1426,16 @@ namespace Xiaosiyou {
                 Margin = new Thickness(0, 0, 0, 3)
             });
 
-            stack.Children.Add(new TextBlock {
-                Text = "嗨，我是小丝侑",
+            string charName = CharacterName();
+            welcomeTitle = new TextBlock {
+                Text = "嗨，我是" + charName,
                 FontFamily = Theme.SerifFont,
                 FontSize = 23,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = Theme.Ink,
                 HorizontalAlignment = HorizontalAlignment.Center
-            });
+            };
+            stack.Children.Add(welcomeTitle);
 
             stack.Children.Add(new Border {
                 Width = 44,
@@ -1405,25 +1466,40 @@ namespace Xiaosiyou {
             }
 
             var quickRow = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            var chips = new Button[] {
-                QuickChip("一起看窗口", delegate { ChooseTarget(); }),
-                QuickChip("打个招呼", async delegate {
-                    if (String.IsNullOrEmpty(chat.Settings.Text.ProtectedKey)) {
-                        input.Text = "你好呀，小丝侑";
-                        input.Focus();
-                        input.CaretIndex = input.Text.Length;
-                        SetStatus("填入 API 密钥后即可发送消息，或先试试「跳一下」「吃块糕点」。", false);
-                    } else {
-                        await Send(false, "你好呀，小丝侑");
+            SkinPack welcomePack = ResolveAppearancePack();
+            var chipList = new List<Button>();
+            chipList.Add(QuickChip("一起看窗口", delegate { ChooseTarget(); }));
+            chipList.Add(QuickChip("打个招呼", async delegate {
+                string greet = "你好呀，" + CharacterName();
+                if (String.IsNullOrEmpty(chat.Settings.Text.ProtectedKey)) {
+                    input.Text = greet;
+                    input.Focus();
+                    input.CaretIndex = input.Text.Length;
+                    SetStatus("填入 API 密钥后即可发送消息。", false);
+                } else {
+                    await Send(false, greet);
+                }
+            }));
+            if (IsCharacterAvailable()) {
+                if (SupportsGesture(welcomePack, PetGesture.Jump)) {
+                    chipList.Add(QuickChip("跳一下", async delegate { await Send(false, "跳一下"); }));
+                }
+                PetGesture snack = PetGesture.Find("吃糕点");
+                if (snack != null && SupportsGesture(welcomePack, snack)) {
+                    chipList.Add(QuickChip("吃块糕点", async delegate { await Send(false, "吃块糕点"); }));
+                }
+                if (welcomePack != null && welcomePack.Actions != null && welcomePack.Actions.Length > 0) {
+                    CharacterAction firstCustom = welcomePack.Actions.FirstOrDefault(a => a != null && !String.IsNullOrWhiteSpace(a.name));
+                    if (firstCustom != null) {
+                        string customCmd = firstCustom.name.Trim();
+                        chipList.Add(QuickChip(customCmd, async delegate { await Send(false, customCmd); }));
                     }
-                }),
-                QuickChip("跳一下", async delegate { await Send(false, "跳一下"); }),
-                QuickChip("吃块糕点", async delegate { await Send(false, "吃块糕点"); }),
-                QuickChip("功能速查", delegate { Ui.ShowGuide(Host); })
-            };
-            for (int i = 0; i < chips.Length; i++) {
-                AmbientEffects.AnimateExpoIn(chips[i], 8, 0.34, 0.08 + i * 0.05);
-                quickRow.Children.Add(chips[i]);
+                }
+            }
+            chipList.Add(QuickChip("功能速查", delegate { Ui.ShowGuide(Host); }));
+            for (int i = 0; i < chipList.Count; i++) {
+                AmbientEffects.AnimateExpoIn(chipList[i], 8, 0.34, 0.08 + i * 0.05);
+                quickRow.Children.Add(chipList[i]);
             }
 
             stack.Children.Add(quickRow);
@@ -1454,7 +1530,7 @@ namespace Xiaosiyou {
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            var badge = Theme.AvatarBadge(30, Theme.AvatarHead);
+            var badge = Theme.AvatarBadge(30, CharacterHeadAvatar());
             badge.VerticalAlignment = VerticalAlignment.Top;
             badge.Margin = new Thickness(0, 2, 10, 0);
             var img = badge.Child as Image;
